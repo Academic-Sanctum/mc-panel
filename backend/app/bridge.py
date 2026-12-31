@@ -26,10 +26,11 @@ from .models import Server, ServerGroup
 
 # 真实聊天:日志前缀 "]: " 后紧跟 "<玩家名> 内容"
 _CHAT_RE = re.compile(r"\]:\s*<([^>]{1,16})>\s+(.+?)\s*$")
-# 登录:"名字[local|/地址] logged in with entity id ..."
-_JOIN_RE = re.compile(r"\]:\s*(\w{1,16})\[([^\]]*)\]\s+logged in with entity id\b")
-# 退出:"名字 left the game"
-_LEFT_RE = re.compile(r"\]:\s*(\w{1,16})\s+left the game\b")
+_FORMATTING = re.compile(r"\x1b\[[0-9;]*m|§[0-9a-fk-orx]", re.I)
+_LOG_PREFIX = re.compile(r"^(?:\[[^\]\r\n]+\]\s*)+:\s*")
+# IPv6 地址本身也可能带方括号。部分服务端会隐藏或定制退服公告。
+_JOIN_RE = re.compile(r"(\w{1,16})\[(.*?)\]\s+logged in with entity id\b")
+_LEFT_RE = re.compile(r"(\w{1,16})\s+(?:left the game\b|lost connection\s*[:：]|离开了游戏|退出了游戏)")
 
 _MC_TYPES = ("vanilla", "fabric", "forge")
 # server_id -> 当前在线的假人名集合(用于退出时分类)
@@ -41,6 +42,65 @@ _JOIN_TS: dict[tuple[int, str], float] = {}
 # Delayed exits preserve logical presence during Velocity hand-offs.
 TRANSFER_GRACE_SECONDS = 5.0
 _PENDING_LEAVES: dict[tuple, dict] = {}
+_PRESENCE_VERSION: dict[int, int] = {}
+
+
+def plain_text(text: str) -> str:
+    return _FORMATTING.sub("", text).strip()
+
+
+def server_message(line: str) -> str | None:
+    """剥离 MCDR / 游戏日志前缀，不能在玩家聊天正文中搜索系统消息。"""
+    line = plain_text(line)
+    prefix = _LOG_PREFIX.match(line)
+    # 26.4.1 将退服公告和 list 回显统一包在 System chat: 中。
+    return line[prefix.end():].removeprefix("System chat:").lstrip() if prefix else None
+
+
+def presence_version(server_id: int) -> int:
+    return _PRESENCE_VERSION.get(server_id, 0)
+
+
+def _find_name(names: set[str], name: str) -> str | None:
+    folded = name.casefold()
+    return next((p for p in names if p.casefold() == folded), None)
+
+
+def clear_presence(server_id: int) -> None:
+    """新旧实例的在线状态不能混用，停服时也不补发过时的退服通知。"""
+    _PRESENCE_VERSION[server_id] = presence_version(server_id) + 1
+    _ONLINE.pop(server_id, None)
+    _BOTS.pop(server_id, None)
+    for key in list(_JOIN_TS):
+        if key[0] == server_id:
+            del _JOIN_TS[key]
+    for key, pending in list(_PENDING_LEAVES.items()):
+        if pending["server_id"] == server_id:
+            pending["timer"].cancel()
+            del _PENDING_LEAVES[key]
+
+
+def reconcile_online(server_id: int, names: set[str]) -> None:
+    """静默校准完整名单，不伪造加入时间，不重播进退服消息。"""
+    actual = {name.casefold(): name for name in names}
+    bots = {name.casefold() for name in _BOTS.get(server_id, ())}
+    _BOTS[server_id] = {actual[k] for k in actual.keys() & bots}
+    online = {actual[k] for k in actual.keys() - bots}
+    for sid, old in list(_JOIN_TS):
+        if sid == server_id and old not in online:
+            joined = _JOIN_TS.pop((sid, old))
+            current = actual.get(old.casefold())
+            if current in online:
+                _JOIN_TS[sid, current] = joined
+    if online and _PENDING_LEAVES:
+        scope, _ = _presence_scope(server_id)
+        for name in online:
+            pending = _PENDING_LEAVES.pop((scope, name.casefold()), None)
+            if pending:
+                pending["timer"].cancel()
+                if pending["joined_at"] is not None:
+                    _JOIN_TS[server_id, name] = pending["joined_at"]
+    _ONLINE[server_id] = online
 
 
 def _presence_scope(server_id: int) -> tuple[tuple, list[int]]:
@@ -72,7 +132,7 @@ def _finish_leave(key: tuple) -> None:
 
 
 def online_players(server_id: int) -> set[str]:
-    return _ONLINE.get(server_id, set())
+    return set(_ONLINE.get(server_id, ()))
 
 
 def online_since(server_id: int, name: str) -> float | None:
@@ -169,7 +229,10 @@ def _leave_components(src: str, player: str, is_bot: bool, modern: bool) -> list
 
 # ---------- 主入口 ----------
 def handle_line(server_id: int, line: str) -> None:
-    if "]:" not in line:
+    if line == "[mc-panel] 实例已启动" or line.startswith("[mc-panel] 进程已退出"):
+        clear_presence(server_id)
+        return
+    if "]:" not in line and "\x1b" not in line and "§" not in line:
         return
     if "<" in line:
         m = _CHAT_RE.search(line)
@@ -195,16 +258,26 @@ def handle_line(server_id: int, line: str) -> None:
                     },
                 )
             return
-    mj = _JOIN_RE.search(line)
+    message = server_message(line)
+    if not message:
+        return
+    mj = _JOIN_RE.match(message)
     if mj:
         name, conn = mj.group(1), mj.group(2)
+        _PRESENCE_VERSION[server_id] = presence_version(server_id) + 1
         is_bot = conn.strip().lower() == "local"
-        _BOTS.setdefault(server_id, set())
-        _ONLINE.setdefault(server_id, set())
+        bots = _BOTS.setdefault(server_id, set())
+        online = _ONLINE.setdefault(server_id, set())
+        bot = _find_name(bots, name)
+        if bot:
+            bots.discard(bot)
+        old = _find_name(online, name)
         if is_bot:
-            _BOTS[server_id].add(name)
+            bots.add(name)
+            if old:
+                online.discard(old)
+                _JOIN_TS.pop((server_id, old), None)
             return  # 假人进服不广播
-        _BOTS[server_id].discard(name)
         scope, siblings = _presence_scope(server_id)
         key = (scope, name.casefold())
         was_online = any(name.casefold() == p.casefold() for sid in siblings for p in _ONLINE.get(sid, set()))
@@ -214,8 +287,13 @@ def handle_line(server_id: int, line: str) -> None:
             pending["timer"].cancel()
         prior_times = [ts for (sid, player), ts in _JOIN_TS.items()
                        if sid in siblings and player.casefold() == name.casefold()]
-        _ONLINE[server_id].add(name)
-        _JOIN_TS[(server_id, name)] = pending["joined_at"] if pending else min(prior_times, default=time.time())
+        if old:
+            online.discard(old)
+            _JOIN_TS.pop((server_id, old), None)
+        online.add(name)
+        joined_at = pending["joined_at"] if pending else min(prior_times, default=time.time())
+        if joined_at is not None:
+            _JOIN_TS[(server_id, name)] = joined_at
         if pending or was_online:
             return
         after = _group_online_count(server_id)
@@ -226,17 +304,19 @@ def handle_line(server_id: int, line: str) -> None:
             {"source": "system", "text": f"{name} 加入了服务器"},
         )
         return
-    ml = _LEFT_RE.search(line)
+    ml = _LEFT_RE.match(message)
     if ml:
-        name = ml.group(1)
-        if name in _BOTS.get(server_id, set()):
-            _BOTS[server_id].discard(name)
+        _PRESENCE_VERSION[server_id] = presence_version(server_id) + 1
+        bot = _find_name(_BOTS.get(server_id, set()), ml.group(1))
+        if bot:
+            _BOTS[server_id].discard(bot)
             return  # 假人退服不广播
-        if name not in _ONLINE.get(server_id, set()):
+        name = _find_name(_ONLINE.get(server_id, set()), ml.group(1))
+        if name is None:
             return  # Ignore duplicate exits and players not observed online.
         scope, siblings = _presence_scope(server_id)
-        _ONLINE.get(server_id, set()).discard(name)
-        joined_at = _JOIN_TS.pop((server_id, name), time.time())
+        _ONLINE[server_id].discard(name)
+        joined_at = _JOIN_TS.pop((server_id, name), None)
         if any(name.casefold() == p.casefold() for sid in siblings for p in _ONLINE.get(sid, set())):
             return  # Target join arrived before the source exit.
         key = (scope, name.casefold())

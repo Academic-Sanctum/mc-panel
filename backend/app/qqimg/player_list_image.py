@@ -225,6 +225,7 @@ def render_player_list_image(
     """
     # 1. 计算总人数
     total_online = sum(len(s.get('players', [])) for s in servers)
+    unavailable = sum(bool(s.get('unavailable')) for s in servers)
 
     # 2. 布局预计算
     # 字体
@@ -288,6 +289,9 @@ def render_player_list_image(
     draw_text(draw, (Theme.PADDING, 50), group_name, fill=Theme.TEXT_PRIMARY, font=font_h1, anchor="lt")
 
     sub_text = f"共在线: {total_online}"
+    if unavailable:
+        sub_text = (f"已确认在线 {total_online} 人，另有 {unavailable} 个实例未响应"
+                    if total_online else "暂时无法确认在线人数")
     draw_text(draw, (Theme.PADDING, 110), sub_text, fill=Theme.TEXT_TIME, font=font_sub, anchor="lt")
 
     # 绘制生成时间
@@ -314,7 +318,7 @@ def render_player_list_image(
         # 服务器名
         draw_text(draw, (x + 25, y + header_h // 2), srv_name, fill=Theme.TEXT_PRIMARY, font=font_h2, anchor="lm")
         # 人数 Badge
-        count_text = f"{len(p_list)} 在线"
+        count_text = "未确认" if srv_data.get('unavailable') else f"{len(p_list)} 在线"
         draw_text(draw, (x + w - 25, y + header_h // 2), count_text, fill=Theme.TEXT_SECONDARY, font=font_sub, anchor="rm")
 
         # 分割线
@@ -323,7 +327,8 @@ def render_player_list_image(
         # 绘制玩家列表
         current_y = y + header_h + 10
         if not p_list:
-            draw_text(draw, (x + w // 2, current_y + 30), "无人在线", fill=Theme.TEXT_SECONDARY, font=font_sub,
+            empty_text = "查询失败，请稍后重试" if srv_data.get('unavailable') else "无人在线"
+            draw_text(draw, (x + w // 2, current_y + 30), empty_text, fill=Theme.TEXT_SECONDARY, font=font_sub,
                       anchor="mm")
         else:
             for p in p_list:

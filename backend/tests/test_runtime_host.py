@@ -45,6 +45,8 @@ try:
     for line in sys.stdin:
         command = line.strip()
         print('ECHO ' + command, flush=True)
+        if command == 'list':
+            print('[Server] [02:16:00] [Server thread/INFO]: System chat: There are 1 of a max of 20 players online: Alex', flush=True)
         if command == 'stop': break
 finally:
     child.terminate()
@@ -88,6 +90,26 @@ finally:
         manager = MCDRManager()
         await manager.connect_runtime(self.client)
         return manager
+
+    async def test_player_query_reads_new_console_reply_via_runtime(self):
+        from app import bridge, player_list
+        manager = await self.panel()
+        try:
+            await manager.start(self.server, sys.executable)
+            async def ready():
+                return (await self.client.call('snapshot'))['processes'][0]['ready']
+            await self.wait_for(ready)
+            with (patch.object(player_list, 'manager', manager),
+                  patch.object(bridge, '_ONLINE', {1: {'Stale', 'Alex'}}),
+                  patch.object(bridge, '_JOIN_TS', {(1, 'Alex'): 321.0}),
+                  patch.object(bridge, '_PENDING_LEAVES', {}),
+                  patch.object(bridge, '_BOTS', {})):
+                self.assertTrue(await player_list.refresh(self.server))
+                self.assertEqual(bridge.online_players(1), {'Alex'})
+                self.assertEqual(bridge.online_since(1, 'Alex'), 321.0)
+                self.assertFalse(manager._subscribers.get(1))
+        finally:
+            await manager.shutdown([self.server])
 
     async def test_panel_disconnect_reconnect_keeps_pid_commands_and_history(self):
         first = await self.panel()

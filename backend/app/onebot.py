@@ -426,8 +426,7 @@ async def _maybe_handle_command(qq_group: int, server_ids: list[int], text: str)
     return True
 
 
-def _group_name_for(db, server_ids: list[int]) -> str:
-    rows = db.scalars(select(Server).where(Server.id.in_(server_ids))).all()
+def _group_name_for(db, rows: list[Server]) -> str:
     gid = next((s.group_id for s in rows if s.group_id), None)
     if gid:
         g = db.get(ServerGroup, gid)
@@ -436,46 +435,54 @@ def _group_name_for(db, server_ids: list[int]) -> str:
     return "服务器组"
 
 
-def _build_playerlist_sync(server_ids: list[int]) -> tuple[bool, str]:
-    """阻塞:在线玩家列表出图(照搬 asPanel #)。放线程池里跑。"""
+def _build_playerlist_sync(group_name: str, snapshots: list[tuple[Server, dict[str, float | None] | None]]) -> str:
+    """文件读取、头像下载和绘图放在线程池，名单与时长使用本次查询的快照。"""
     from io import BytesIO
 
-    from . import bridge, players as players_mod
+    from . import players as players_mod
     from .qqimg.player_list_image import render_player_list_image
 
-    db = SessionLocal()
-    try:
-        group_name = _group_name_for(db, server_ids)
-        rows = db.scalars(select(Server).where(Server.id.in_(server_ids))).all()
-        servers_data: list[dict] = []
-        for s in rows:
-            online = sorted(bridge.online_players(s.id))
-            if not online:
-                continue
-            try:
-                uuid_by_name = {p["name"].lower(): p["uuid"] for p in players_mod.read_players(s) if p["uuid"]}
-            except Exception:  # noqa: BLE001
-                uuid_by_name = {}
-            players = [{"name": n, "uuid": uuid_by_name.get(n.lower()), "login_time": bridge.online_since(s.id, n)} for n in online]
-            servers_data.append({"name": s.name or s.dir_name, "players": players})
-    finally:
-        db.close()
+    servers_data: list[dict] = []
+    for s, online in snapshots:
+        if online is None:
+            servers_data.append({"name": s.name or s.dir_name, "players": [], "unavailable": True})
+            continue
+        if not online:
+            continue
+        try:
+            uuid_by_name = {p["name"].lower(): p["uuid"] for p in players_mod.read_players(s) if p["uuid"]}
+        except Exception:  # noqa: BLE001
+            uuid_by_name = {}
+        players = [{"name": n, "uuid": uuid_by_name.get(n.lower()), "login_time": online[n]} for n in sorted(online)]
+        servers_data.append({"name": s.name or s.dir_name, "players": players})
 
     # 无人在线也出图(标题 + 共在线:0),与 asPanel 一致 —— # 始终是出图
     img = render_player_list_image(group_name, servers_data)
     buf = BytesIO()
     img.convert("RGB").save(buf, format="PNG")
-    return True, base64.b64encode(buf.getvalue()).decode()
+    return base64.b64encode(buf.getvalue()).decode()
 
 
 async def _cmd_show_players(qq_group: int, server_ids: list[int]) -> None:
-    loop = asyncio.get_running_loop()
+    from . import bridge, player_list
+
     try:
-        ok, payload = await loop.run_in_executor(None, _build_playerlist_sync, server_ids)
+        db = SessionLocal()
+        try:
+            rows = db.scalars(select(Server).where(Server.id.in_(server_ids), Server.server_type.in_(_MC_TYPES))).all()
+            group_name = _group_name_for(db, rows)
+        finally:
+            db.close()
+        confirmed = await asyncio.gather(*(player_list.refresh(s) for s in rows), return_exceptions=True)
+        snapshots = [
+            (s, {p: bridge.online_since(s.id, p) for p in bridge.online_players(s.id)} if ok is True else None)
+            for s, ok in zip(rows, confirmed)
+        ]
+        payload = await asyncio.to_thread(_build_playerlist_sync, group_name, snapshots)
     except Exception as e:  # noqa: BLE001
         client.send_group(qq_group, f"出图失败:{e}")
         return
-    client.send_group(qq_group, f"[CQ:image,file=base64://{payload}]" if ok else payload)
+    client.send_group(qq_group, f"[CQ:image,file=base64://{payload}]")
 
 
 async def _cmd_show_status(qq_group: int, server_ids: list[int]) -> None:
