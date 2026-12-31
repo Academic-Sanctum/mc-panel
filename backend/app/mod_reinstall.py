@@ -10,6 +10,7 @@ import stat as file_stat
 import struct
 import zipfile
 from dataclasses import dataclass, replace
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -20,7 +21,8 @@ from .mod_manager import MODRINTH_API, _read_jar_meta
 
 CURSEFORGE_API = "https://api.curseforge.com/v1"
 LOADERS = {"fabric": 4, "forge": 1}
-LOOKUP_ERRORS = (httpx.HTTPError, ValueError, KeyError, TypeError)
+MODRINTH_HEADERS = {"User-Agent": "Academic-Sanctum/mc-panel (github.com/Academic-Sanctum/mc-panel)"}
+LOOKUP_ERRORS = (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError)
 
 
 @dataclass(frozen=True)
@@ -51,6 +53,7 @@ class Row:
     detail: str = ""
     candidate: Candidate | None = None
     duplicates: tuple[str, ...] = ()
+    version_id: str | None = None
 
     def public(self) -> dict:
         return {
@@ -132,7 +135,7 @@ async def _modrinth_lookup(client: httpx.AsyncClient, hashes: list[str], version
     return await asyncio.gather(
         _json(client, "POST", f"{MODRINTH_API}/version_files", json=identity),
         _json(client, "POST", f"{MODRINTH_API}/version_files/update",
-              json={**identity, "game_versions": [version], "loaders": [loader]}),
+              json={**identity, "game_versions": [version] if version else [], "loaders": [loader]}),
         return_exceptions=True,
     )
 
@@ -152,6 +155,38 @@ def _modrinth_row(row: Row, target: dict | None, version: str, loader: str) -> R
     return _known(row, "Modrinth", candidate, compatible)
 
 
+def _published(value: str) -> datetime:
+    timestamp = datetime.fromisoformat(value)
+    return timestamp.astimezone(timezone.utc) if timestamp.tzinfo else timestamp.replace(tzinfo=timezone.utc)
+
+
+def _update_row(row: Row, source: str, installed: dict, latest: dict, candidate: Candidate | None) -> Row:
+    """Only recommend a newer release; the version picker separately permits downgrades."""
+    project, date = ("project_id", "date_published") if source == "Modrinth" else ("modId", "fileDate")
+    if (not installed.get(project) or latest.get(project) != installed[project]
+            or not installed.get("id") or not latest.get("id")):
+        return replace(row, source=source, status="unknown", detail="无法核对项目和版本")
+    if installed["id"] == latest["id"] or (candidate and candidate.sha1 == row.sha1):
+        return replace(row, source=source, status="current", detail="已是最新兼容版本")
+    try:
+        newer = _published(latest[date]) > _published(installed[date])
+    except (TypeError, KeyError, ValueError, OverflowError):
+        return replace(row, source=source, status="unknown", detail="无法核对发布时间")
+    if not newer:
+        return replace(row, source=source, status="current", detail="没有更新的兼容版本")
+    if not candidate:
+        return _known(row, source, None, True)
+    return replace(row, source=source, status="available", candidate=candidate, version_id=str(latest["id"]), detail="")
+
+
+def _modrinth_update(row: Row, installed: dict, target: dict | None, version: str, loader: str) -> Row:
+    if (not target or loader not in target["loaders"] or (version and version not in target["game_versions"])):
+        return _known(row, "Modrinth", None, False)
+    if any(file.get("hashes", {}).get("sha1", "").lower() == row.sha1 for file in target["files"]):
+        return replace(row, status="current", source="Modrinth", detail="已是最新兼容版本")
+    return _update_row(row, "Modrinth", installed, target, _modrinth_candidate(target))
+
+
 async def _curseforge_matches(client: httpx.AsyncClient, fingerprints: list[int]) -> dict[int, dict]:
     response = await _json(client, "POST", f"{CURSEFORGE_API}/fingerprints/432", json={"fingerprints": list(set(fingerprints))})
     return {match["file"]["fileFingerprint"]: match["file"] for match in response["data"]["exactMatches"]}
@@ -169,7 +204,8 @@ def _curseforge_candidate(file: dict) -> Candidate | None:
     return _candidate(file["displayName"], file["fileName"], file["downloadUrl"], sha1, file["fileLength"], "CurseForge")
 
 
-async def _curseforge_rows(client: httpx.AsyncClient, directory: Path, rows: list[Row], version: str, loader: str) -> list[Row]:
+async def _curseforge_rows(client: httpx.AsyncClient, directory: Path, rows: list[Row], version: str, loader: str,
+                           *, updates_only: bool = False) -> list[Row]:
     fingerprints = await asyncio.to_thread(lambda: [_curseforge_fingerprint(directory / row.current) for row in rows])
     exact = await _curseforge_matches(client, fingerprints)
     projects: dict[int, list[dict] | None] = {}
@@ -178,6 +214,9 @@ async def _curseforge_rows(client: httpx.AsyncClient, directory: Path, rows: lis
         match = _curseforge_match(exact, fingerprint, row.sha1)
         if not match:
             results.append(replace(row, detail="Modrinth 和 CurseForge 均未识别") if row.status == "unknown" else row)
+            continue
+        if updates_only and not any(h["algo"] == 1 and h["value"].lower() == row.sha1 for h in match.get("hashes", [])):
+            results.append(replace(row, status="unknown", source="CurseForge", detail="无法验证原文件"))
             continue
         mod_id = match["modId"]
         if mod_id not in projects:
@@ -191,12 +230,20 @@ async def _curseforge_rows(client: httpx.AsyncClient, directory: Path, rows: lis
         if files is None:
             results.append(replace(row, status="lookup_failed", source="CurseForge", detail="暂时无法查询兼容版本"))
             continue
-        compatible = sorted(
-            (file for file in files if version in file["gameVersions"] and file.get("isAvailable", True)),
-            key=lambda file: file["fileDate"], reverse=True,
-        )
+        compatible = [file for file in files if version in file["gameVersions"] and file.get("isAvailable", True)]
+        if updates_only:
+            compatible = [f for f in compatible if loader in {tag.lower() for tag in f["gameVersions"]}]
+            if not compatible:
+                results.append(_known(row, "CurseForge", None, False))
+                continue
+            try:
+                latest = max(compatible, key=lambda f: _published(f["fileDate"]))
+                results.append(_update_row(row, "CurseForge", match, latest, _curseforge_candidate(latest)))
+            except LOOKUP_ERRORS:
+                results.append(replace(row, status="lookup_failed", source="CurseForge", detail="版本数据异常"))
+            continue
         candidate = None
-        for file in compatible:
+        for file in sorted(compatible, key=lambda item: item["fileDate"], reverse=True):
             candidate = _curseforge_candidate(file)
             if candidate:
                 break
@@ -206,19 +253,21 @@ async def _curseforge_rows(client: httpx.AsyncClient, directory: Path, rows: lis
 
 async def compatible_choices(path: Path, sha1: str, version: str, loader: str) -> tuple[str, list[VersionChoice]]:
     """Identify the installed JAR by its published fingerprint, then show alternate compatible releases."""
-    async with net.client(timeout=25, headers={"User-Agent": "CalciumSilicate/mc-panel (github.com/CalciumSilicate/mc-panel)"}) as client:
+    async with net.client(timeout=25, headers=MODRINTH_HEADERS) as client:
         versions = await _json(client, "POST", f"{MODRINTH_API}/version_files", json={"hashes": [sha1], "algorithm": "sha1"})
         if sha1 in versions:
             project_id = versions[sha1]["project_id"]
-            files = await _json(client, "GET", f"{MODRINTH_API}/project/{project_id}/version",
-                                params={"game_versions": json.dumps([version]), "loaders": json.dumps([loader])})
+            params = {"loaders": json.dumps([loader])}
+            if version:
+                params["game_versions"] = json.dumps([version])
+            files = await _json(client, "GET", f"{MODRINTH_API}/project/{project_id}/version", params=params)
             choices = [VersionChoice(file["id"], "Modrinth", candidate) for file in files
-                       if version in file["game_versions"] and loader in file["loaders"]
+                       if (not version or version in file["game_versions"]) and loader in file["loaders"]
                        and (candidate := _modrinth_candidate(file)) and candidate.sha1 != sha1]
             return "Modrinth", choices
 
     key = os.getenv("MCPANEL_CURSEFORGE_API_KEY", "").strip()
-    if not key:
+    if not key or loader not in LOADERS:
         return "", []
     fingerprint = await asyncio.to_thread(_curseforge_fingerprint, path)
     async with net.client(timeout=25, headers={"x-api-key": key}) as client:
@@ -241,36 +290,39 @@ async def compatible_choices(path: Path, sha1: str, version: str, loader: str) -
         return "CurseForge", choices
 
 
-async def resolve(directory: Path, rows: list[Row], version: str, loader: str) -> list[Row]:
+async def resolve(directory: Path, rows: list[Row], version: str, loader: str, *, updates_only: bool = False) -> list[Row]:
     if not rows:
         return []
     hashes = list(dict.fromkeys(row.sha1 for row in rows))
     resolved: dict[str, Row] = {}
     unknown = []
-    async with net.client(timeout=25, headers={"User-Agent": "CalciumSilicate/mc-panel (github.com/CalciumSilicate/mc-panel)"}) as client:
+    async with net.client(timeout=25, headers=MODRINTH_HEADERS) as client:
         for start in range(0, len(hashes), 100):
             group = hashes[start:start + 100]
             identities, targets = await _modrinth_lookup(client, group, version, loader)
             for row in (row for row in rows if row.sha1 in group):
-                if not isinstance(identities, dict) and (not isinstance(targets, dict) or row.sha1 not in targets):
+                installed = identities.get(row.sha1) if isinstance(identities, dict) else None
+                target = targets.get(row.sha1) if isinstance(targets, dict) else None
+                if not isinstance(identities, dict) and (updates_only or not target):
                     unknown.append(replace(row, status="lookup_failed", detail="Modrinth 查询失败"))
-                elif not isinstance(targets, dict) and row.sha1 in identities:
+                elif not isinstance(targets, dict) and installed is not None:
                     resolved[row.original] = replace(row, status="lookup_failed", source="Modrinth", detail="暂时无法查询兼容版本")
-                elif isinstance(targets, dict) and row.sha1 in targets:
+                elif installed is not None or (target and not updates_only):
                     try:
-                        resolved[row.original] = _modrinth_row(row, targets[row.sha1], version, loader)
+                        resolved[row.original] = (_modrinth_update(row, installed, target, version, loader)
+                                                  if updates_only else _modrinth_row(row, target, version, loader))
                     except LOOKUP_ERRORS:
                         resolved[row.original] = replace(row, status="lookup_failed", source="Modrinth", detail="兼容版本数据异常")
-                elif isinstance(identities, dict) and row.sha1 in identities:
-                    resolved[row.original] = _known(row, "Modrinth", None, False)
                 else:
                     unknown.append(replace(row, status="unknown", source="", detail="", candidate=None))
 
     key = os.getenv("MCPANEL_CURSEFORGE_API_KEY", "").strip()
-    if unknown and key:
+    if unknown and loader == "velocity":
+        unknown = [replace(row, detail=row.detail or "Modrinth 未识别此 Velocity 文件") for row in unknown]
+    elif unknown and key:
         try:
             async with net.client(timeout=25, headers={"x-api-key": key}) as client:
-                unknown = await _curseforge_rows(client, directory, unknown, version, loader)
+                unknown = await _curseforge_rows(client, directory, unknown, version, loader, updates_only=updates_only)
         except LOOKUP_ERRORS:
             unknown = [replace(row, status="lookup_failed", source="CurseForge",
                                detail="CurseForge 查询失败" + ("，" + row.detail if row.detail else "")) for row in unknown]
@@ -282,6 +334,17 @@ async def resolve(directory: Path, rows: list[Row], version: str, loader: str) -
         ]
     resolved.update((row.original, row) for row in unknown)
     return [resolved[row.original] for row in rows]
+
+
+async def check_updates(directory: Path, version: str, loader: str) -> list[dict]:
+    rows = await asyncio.to_thread(_read_rows, directory)
+    resolved = await resolve(directory, [r for r in rows if r.sha1], version, loader, updates_only=True)
+    matches = {r.original: r for r in resolved}
+    return [
+        {"file_name": row.original, "status": row.status, "detail": row.detail, "source": row.source,
+         "version_id": row.version_id, "version": row.candidate.version if row.candidate else None}
+        for row in (matches.get(r.original, r) for r in rows)
+    ]
 
 
 async def inspect(directory: Path, version: str, loader: str) -> list[Row]:

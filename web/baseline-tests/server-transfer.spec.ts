@@ -10,6 +10,10 @@ test('server import reads metadata automatically for uploads, URLs and host fold
     localStorage.setItem('mcpanel:theme','dark')
   })
   const state={id:'abcd',name:'server.zip',size:3,received:0,status:'uploading',stage:'上传中',processed:0,total:0,message:'',server_id:1,chunk_bytes:4194304}
+  const preview = { name: 'Imported', server_type: 'vanilla', handler: 'vanilla_handler',
+    start_command: ['custom java', '-jar', 'game core.jar'], plugin_directories: ['custom_plugins', 'server/extensions'] }
+  let reviewing = false
+  let hasCommand = true
   await page.route(url=>url.pathname.startsWith('/api/'),async route=>{
     const req=route.request(),url=new URL(req.url()),path=url.pathname
     let json:unknown={}
@@ -24,7 +28,18 @@ test('server import reads metadata automatically for uploads, URLs and host fold
     }
     else if(path==='/api/uploads')json=state
     else if(path.endsWith('/chunks'))json={...state,received:3}
-    else if(path.endsWith('/import')||path.includes('/uploads/export/'))json={...state,status:'processing',stage:'识别中'}
+    else if(path.endsWith('/complete')||path.endsWith('/import')) {
+      reviewing = true
+      hasCommand = requests.at(-1)?.body.source !== 'url'
+      json = {...state,status:'processing',stage:'识别中'}
+    }
+    else if(path.endsWith('/confirm') || path.includes('/uploads/export/')) {
+      reviewing = false
+      json = {...state,status:'processing',stage:'处理中'}
+    }
+    else if(path==='/api/uploads/abcd' && req.method()==='DELETE') { reviewing = false; json = {ok:true} }
+    else if(path==='/api/uploads/abcd' && reviewing) json={...state,status:'review',stage:'待确认',
+      original_command_supported:false,preview:{...preview,start_command:hasCommand ? preview.start_command : null}}
     else if(path.endsWith('/download-link'))json={url:'/test-export.zip'}
     else if(path.startsWith('/api/uploads/'))json={...state,status:'done',stage:'完成'}
     await route.fulfill({json})
@@ -34,19 +49,35 @@ test('server import reads metadata automatically for uploads, URLs and host fold
   const open=async()=>{await page.getByRole('button',{name:'导入服务器',exact:true}).click()}
   await open()
   const dialog=page.getByRole('dialog')
+  const identify = async () => {
+    await dialog.getByRole('button',{name:'识别服务器',exact:true}).click()
+    await expect(dialog.getByText('确认导入 Imported', {exact:false})).toBeVisible()
+    await expect(dialog.getByText(/custom_plugins、server\/extensions/)).toBeVisible()
+  }
+  const confirm = async () => dialog.getByRole('button',{name:'确认导入',exact:true}).click()
   await expect(dialog.getByLabel('实例名称')).toHaveCount(0)
   await expect(dialog.getByLabel('端口',{exact:true})).toHaveCount(0)
   await dialog.getByLabel('服务器包',{exact:true}).setInputFiles({name:'server.7z',mimeType:'application/x-7z-compressed',buffer:Buffer.from('abc')})
-  await dialog.getByRole('button',{name:'导入服务器',exact:true}).click()
+  await identify()
+  await expect(dialog.getByText(/game core.jar/)).toBeVisible()
+  await expect(dialog.getByRole('alert')).toContainText('托管服务')
+  await dialog.getByRole('button',{name:'关闭',exact:true}).click()
+  await open()
+  await expect(dialog.getByText(/game core.jar/)).toBeVisible()
+  await confirm()
   await expect(dialog.getByText('导入完成，可在实例列表查看并启动服务器。')).toBeVisible()
-  expect(requests.find(r=>r.path==='/api/uploads')?.body).toEqual({kind:'package',name:'server.7z',size:3})
+  expect(requests.find(r=>r.path==='/api/uploads')?.body).toEqual({kind:'package',name:'server.7z',size:3,review:true})
+  expect(requests.at(-1)?.body).toEqual({start_command:'original',handler:'auto'})
   await dialog.getByRole('button',{name:'关闭',exact:true}).click()
   await open()
   await dialog.getByRole('button',{name:'下载直链',exact:true}).click()
   await dialog.getByLabel('下载直链',{exact:true}).fill('https://example.test/server.tar.gz')
-  await dialog.getByRole('button',{name:'导入服务器',exact:true}).click()
+  await identify()
+  await expect(dialog.getByRole('combobox',{name:'启动命令'})).toBeDisabled()
+  await confirm()
   await expect(dialog.getByText('导入完成，可在实例列表查看并启动服务器。')).toBeVisible()
-  expect(requests.filter(r=>r.path.endsWith('/import')).at(-1)?.body).toEqual({source:'url',url:'https://example.test/server.tar.gz'})
+  expect(requests.filter(r=>r.path.endsWith('/import')).at(-1)?.body).toEqual({source:'url',url:'https://example.test/server.tar.gz',review:true})
+  expect(requests.at(-1)?.body).toEqual({start_command:'panel',handler:'auto'})
   await dialog.getByRole('button',{name:'关闭',exact:true}).click()
   await open()
   await dialog.getByRole('tab',{name:'本地文件夹'}).click()
@@ -55,11 +86,20 @@ test('server import reads metadata automatically for uploads, URLs and host fold
   await page.setViewportSize({width:390,height:844})
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBe(true)
   await page.screenshot({path:'../logs/server-import-mobile.png'})
-  await dialog.getByRole('button',{name:'导入服务器',exact:true}).click()
+  await identify()
+  await dialog.getByRole('combobox',{name:'启动命令'}).click()
+  await page.getByRole('option',{name:'由面板生成'}).click()
+  await dialog.getByRole('combobox',{name:'MCDR Handler'}).click()
+  await page.getByRole('option',{name:'forge_handler'}).click()
+  await expect(dialog.getByRole('alert')).toHaveCount(0)
+  expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
+  await confirm()
   await expect(dialog.getByText('导入完成，可在实例列表查看并启动服务器。')).toBeVisible()
-  expect(requests.filter(r=>r.path.endsWith('/import')).at(-1)?.body).toEqual({source:'local',path:'C:\\servers\\my-server'})
+  expect(requests.filter(r=>r.path.endsWith('/import')).at(-1)?.body).toEqual({source:'local',path:'C:\\servers\\my-server',review:true})
+  expect(requests.at(-1)?.body).toEqual({start_command:'panel',handler:'forge_handler'})
   await dialog.getByRole('button',{name:'关闭',exact:true}).click()
-  await page.getByRole('button',{name:'整包导出',exact:true}).click()
+  await page.getByRole('button',{name:'test server 的更多操作'}).click()
+  await page.getByRole('menuitem',{name:'整包导出',exact:true}).click()
   await dialog.getByRole('button',{name:'开始导出'}).click()
   await expect(dialog.getByRole('button',{name:'下载 ZIP'})).toBeVisible()
   const download=page.waitForEvent('download')

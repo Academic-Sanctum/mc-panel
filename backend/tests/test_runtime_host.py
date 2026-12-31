@@ -79,8 +79,10 @@ finally:
                 if attempt == 29: raise
                 await asyncio.sleep(.1)
 
-    async def wait_for(self, predicate):
-        for _ in range(200):
+    async def wait_for(self, predicate, timeout=10):
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while loop.time() < deadline:
             value = await predicate()
             if value: return value
             await asyncio.sleep(.03)
@@ -90,6 +92,31 @@ finally:
         manager = MCDRManager()
         await manager.connect_runtime(self.client)
         return manager
+
+    async def test_imported_command_requires_support_and_survives_runtime_start(self):
+        import yaml
+        command = ['custom java', '-jar', 'custom core.jar']
+        cfg = self.inst / 'config.yml'
+        cfg.write_text(yaml.safe_dump({'working_directory': 'server', 'start_command': command}))
+        (self.inst / 'server/server.jar').rename(self.inst / 'server/custom core.jar')
+        self.server.keep_config_command = True
+        old = MCDRManager()
+        old._runtime = self.client
+        snapshot = await self.client.call('snapshot')
+        snapshot.pop('supports_config_command')
+        old._apply_runtime_snapshot(snapshot)
+        with patch.object(self.client, 'call') as call:
+            with self.assertRaisesRegex(RuntimeError, '托管服务不支持'):
+                await old.start(self.server, sys.executable)
+            call.assert_not_called()
+        manager = await self.panel()
+        try:
+            self.assertTrue(manager.supports_config_command)
+            await manager.start(self.server, sys.executable)
+            self.assertEqual(yaml.safe_load(cfg.read_text())['start_command'], command)
+            self.assertTrue(manager.is_running(1))
+        finally:
+            await manager.shutdown([self.server])
 
     async def test_player_query_reads_new_console_reply_via_runtime(self):
         from app import bridge, player_list
@@ -236,7 +263,8 @@ asyncio.run(main())
             await asyncio.to_thread(self.host_process.wait, 5)
             async def recovered():
                 return manager._runtime_epoch != old_epoch and manager._runtime_error is None
-            await self.wait_for(recovered)
+            # Recovery includes two stale-endpoint timeouts and up to 20s for a fresh host.
+            await self.wait_for(recovered, timeout=40)
             endpoint = json.loads((self.client.root / 'endpoint.json').read_text())
             self.host_process = psutil.Process(endpoint['pid'])
             self.assertEqual((await self.client.call('snapshot'))['processes'], [])

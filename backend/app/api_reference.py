@@ -3,7 +3,7 @@
 GROUPS = {
     "system": "仪表盘", "servers": "服务器实例", "server-files": "实例文件", "uploads": "分片上传与整包迁移",
     "groups": "互联组", "proxy": "代理网络", "plugins": "插件管理", "configs": "插件配置",
-    "mods": "模组管理", "modconfigs": "模组配置", "archives": "世界存档", "prime-backup": "Prime Backup",
+    "mods": "模组管理", "modconfigs": "模组配置", "resource-packs": "资源包", "archives": "世界存档", "prime-backup": "Prime Backup",
     "litematica": "投影管理", "chat": "聊天室", "players": "玩家管理", "tools": "超平坦世界",
     "jobs": "后台任务", "users": "用户管理", "settings": "系统设置", "auth": "账号与登录", "admin-api": "管理 API",
 }
@@ -81,9 +81,9 @@ NOTES = {
     "get_settings": "响应可能包含 OneBot 凭据和代理信息，请勿写入日志。",
     "update_config": "先从预设列表取得 key 和 fields，再提交 values 对象，键为字段标识。",
     "get_job": "status 为 running、done 或 error。查看 downloaded、total、message 和可选的 result。",
-    "create": "kind=file 必须提供 server_id。kind=package 用于上传服务器包。size 单位为字节。",
+    "create": "kind=file 必须提供 server_id。kind=package 可用 review=true 在导入前确认。size 单位为字节。",
     "chunk": "按 received 提供 offset，正文直接发送文件字节，每片最多 4 MiB。可附 x-chunk-sha256 小写十六进制摘要。",
-    "import_source": "source=url 时传 url，source=local 时传主机目录 path。",
+    "import_source": "source=url 时传 url，source=local 时传主机目录 path。review=true 时检查 preview 后再确认。",
     "download_link": "导出状态为 done 后调用，返回含 ticket 的相对 url，有效期 120 秒。",
     "download_export": "使用 download-link 返回的完整地址。此接口只验证短期票据。",
     "put_content": "revision 取自最近一次读取文件内容的响应。冲突时请重新读取后再保存。",
@@ -98,6 +98,8 @@ NOTES = {
 }
 
 MEDIA = {
+    "public_pack": "application/zip", "head_public_pack": "application/zip（仅响应头）",
+    "download_resource_pack": "application/zip",
     "download_archive": "application/zip 或 application/octet-stream",
     "chat_image": "图片文件", "skin": "image/png", "download": "application/octet-stream",
     "export_backup": "application/x-tar", "download_export": "application/zip",
@@ -106,6 +108,8 @@ MEDIA = {
 
 # 仅补充没有声明具体 response_model 的接口，优先使用实际模型。
 RESULTS = {
+    "check_mod_updates": "{ rows: { file_name, status, source, version, version_id, detail }[] }",
+    "delete_resource_pack": "{ ok: boolean }",
     "health": '{ status: "ok" }', "logout": "{}", "proxy_secret": "{ secret: string }",
     "suggest_port": "{ port: integer }", "preview_start_command": "{ command: string[] }",
     "get_rcon": "{ enabled: boolean, port: integer, password: string }",
@@ -148,7 +152,7 @@ for _shape, _names in {
     "{ overview, backups[], usage, scanned_at }": "cached prime-backup.refresh",
     "{ path: string }": "create_entry rename_entry",
     "{ path, text, revision, entry_revision, editable, size_bytes, modified_at, … }": "get_content put_content",
-    "{ id, name, size, received, status, stage, processed, total, message, server_id, chunk_bytes }":
+    "{ id, name, size, received, status, stage, processed, total, message, server_id, preview?, original_command_supported?, chunk_bytes }":
         "create import_source confirm_import export_server uploads.status chunk complete",
 }.items():
     RESULTS.update(dict.fromkeys(_names.split(), _shape))

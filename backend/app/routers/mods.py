@@ -21,7 +21,7 @@ from ..database import SessionLocal, get_db
 from ..deps import ensure_not_protected, require_helper
 from ..mcdr import manager as mcdr_manager
 from ..mod_manager import manager as mods
-from ..models import Server
+from ..models import Server, User
 
 router = APIRouter(prefix="/mods", tags=["mods"])
 
@@ -242,12 +242,43 @@ def list_installed(
     return mods.list_mods(mcdr_manager.instance_dir(server), server.server_type)
 
 
+def _version_target(server: Server) -> tuple[str, str, str, str]:
+    if server.server_type == "velocity":
+        return "", server.server_type, server.loader_version, server.dir_name
+    if server.server_type not in mod_reinstall.LOADERS or not server.mc_version:
+        raise HTTPException(409, "请先确认实例的游戏版本和加载器")
+    return server.mc_version, server.server_type, server.loader_version, server.dir_name
+
+
+@router.get("/server/{server_id}/updates", summary="检查已安装模组更新")
+async def check_mod_updates(
+    server_id: int, _: User = Depends(require_helper), db: Session = Depends(get_db),
+) -> dict:
+    """只读检查已启用及已禁用的 JAR，按来源、加载器、游戏版本和发布时间判断。不会下载或替换文件。"""
+    server = _get_server(db, server_id)
+    target = _version_target(server)
+    directory = mods.managed_dir(mcdr_manager.instance_dir(server), server.server_type)
+    db.rollback()
+    try:
+        before = await asyncio.to_thread(mod_reinstall.snapshot, directory)
+        async with asyncio.timeout(90):
+            rows = await mod_reinstall.check_updates(directory, target[0], target[1])
+        after = await asyncio.to_thread(mod_reinstall.snapshot, directory)
+    except TimeoutError as exc:
+        raise HTTPException(504, "模组更新查询超时，请稍后重试") from exc
+    except OSError as exc:
+        raise HTTPException(409, "模组文件不可读或已变化，请刷新后重试") from exc
+    if before != after or _version_target(_get_server(db, server_id)) != target:
+        raise HTTPException(409, "实例或模组已变化，请刷新列表后重新检查")
+    return {"rows": rows}
+
+
 def _installed_version_target(server: Server, file_name: str) -> tuple[tuple[str, str, str, str], Path, tuple[int, ...]]:
-    target = _reinstall_target(server)
+    target = _version_target(server)
     _ensure_modifiable(server)
     if not file_name.removesuffix(".disabled").endswith(".jar") or any(char in file_name for char in "/\\:"):
         raise HTTPException(status_code=404, detail="模组文件不存在")
-    directory = mods.mods_dir(mcdr_manager.instance_dir(server))
+    directory = mods.managed_dir(mcdr_manager.instance_dir(server), server.server_type)
     path = directory / file_name
     try:
         signature = mod_reinstall.snapshot(directory).get(file_name)

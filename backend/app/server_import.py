@@ -19,9 +19,9 @@ from .config import SERVERS_ROOT
 from .database import SessionLocal
 from .deps import get_settings_row
 from .fs_ops import replace_path
-from .mcdr import _eula_text, _mcdr_config, _permission_text, _resolve_launch
+from .mcdr import HANDLERS, _eula_text, _mcdr_config, _permission_text, _resolve_launch
 from .models import Server
-from .server_files import _parts
+from .server_files import _check, _parts
 
 MAX_ENTRIES = 100_000
 MAX_EXPANDED = 80 * 1024 ** 3
@@ -164,13 +164,22 @@ def read_small(path: Path, limit=1024*1024) -> str:
 def layout(root: Path):
     cfg = yaml.safe_load(read_small(root / 'config.yml')) or {}
     if isinstance(cfg, dict) and ('working_directory' in cfg or (root / 'server').is_dir()) and ('start_command' in cfg or (root / 'permission.yml').exists()):
-        working = str(cfg.get('working_directory', 'server')).replace('\\', '/')
+        working = str(cfg.get('working_directory', 'server')).replace('\\', '/').rstrip('/')
         if (root / 'server').is_dir():
             sd = root / 'server'
+            # Old exports can contain an absolute working directory from the source host.
+            if not working.startswith('/') and not re.match(r'^[a-zA-Z]:/', working):
+                configured = root.joinpath(*_parts(working.removeprefix('./')))
+                if configured != sd and configured.is_dir():
+                    raise HTTPException(400, 'MCDR 工作目录与已有 server 目录冲突，请整理后再导入')
         else:
             sd = root.joinpath(*_parts(working.removeprefix('./')))
         if not sd.is_dir() or not sd.resolve().is_relative_to(root.resolve()):
             raise HTTPException(400, 'MCDR 的工作目录不在导入文件夹内')
+        if cfg.get('handler') is not None:
+            if not isinstance(cfg['handler'], str):
+                raise HTTPException(400, 'MCDR handler 必须是字符串')
+            cfg['handler'] = cfg['handler'].strip()
         return sd, cfg
     return root, {}
 
@@ -312,25 +321,59 @@ def _normalize_launch_jar(sd: Path, candidate: Path, server_type: str) -> None:
     shutil.copy2(candidate, target)
 
 
-def prepare(root: Path, staging: Path, options: dict, java: str) -> str:
-    """Normalize raw server and MCDR layouts into a panel instance."""
+def original_command(cfg):
+    cmd = cfg.get('start_command')
+    if isinstance(cmd, str) and cmd.strip():
+        return cmd
+    if isinstance(cmd, list) and cmd and all(isinstance(arg, str) for arg in cmd) and cmd[0].strip():
+        return cmd
+    return None
+
+
+def plugin_paths(cfg, working, root):
+    entries = cfg.get('plugin_directories', ['plugins'])
+    if not isinstance(entries, list):
+        raise HTTPException(400, 'MCDR plugin_directories 应为目录列表')
+    result = []
+    for entry in entries:
+        try:
+            parts = _parts(entry.replace(chr(92), '/').removeprefix('./').rstrip('/')) if isinstance(entry, str) else []
+            if not parts:
+                raise ValueError
+        except (HTTPException, ValueError):
+            raise HTTPException(400, '插件目录必须是实例内的相对路径，请整理源配置后重新导入') from None
+        path = root.joinpath(*parts)
+        entry = path.relative_to(root).as_posix()
+        if working != root and working.relative_to(root).as_posix() != 'server' and path.is_relative_to(working):
+            entry = (Path('server') / path.relative_to(working)).as_posix()
+        result.append(entry)
+    return result
+
+
+def prepare(root: Path, staging: Path, options: dict, java: str, preferences: dict | None = None) -> str:
     working, config = layout(root)
+    # Legacy API clients keep panel-managed commands unless they opt in.
+    preferences = preferences or {}
+    command = original_command(config) if preferences.get('start_command') == 'original' else None
     if config:
-        plugin_dirs=config.get('plugin_directories',[])
-        if not isinstance(plugin_dirs,list):raise HTTPException(400,'MCDR plugin_directories 格式无效')
-        for plugin_dir in plugin_dirs:
-            relative_plugin=str(plugin_dir).replace('\\','/').removeprefix('./')
-            if relative_plugin=='plugins':continue
-            try:
-                path=root.joinpath(*_parts(relative_plugin))
-            except HTTPException:continue
-            if path.is_dir() and not path.resolve().is_relative_to(working.resolve()) and not (root/'plugins').resolve().is_relative_to(path.resolve()):
-                destination=root/'plugins'
-                destination.mkdir(exist_ok=True)
-                for plugin in path.iterdir():
-                    if (destination/plugin.name).exists():raise HTTPException(400,'多个插件目录包含同名文件，请整理后导入')
-                    replace_path(plugin,destination/plugin.name)
         relative = working.relative_to(root)
+        if preferences:
+            config['plugin_directories'] = plugin_paths(config, working, root)
+        else:
+            # Old explicit imports collected internal plugins under plugins/.
+            for entry in config.get('plugin_directories', []):
+                try:
+                    path = root.joinpath(*_parts(str(entry).replace(chr(92), '/').removeprefix('./')))
+                except HTTPException:
+                    continue
+                dest = root / 'plugins'
+                if path.is_dir() and not path.is_relative_to(working) and not dest.is_relative_to(path):
+                    dest.mkdir(exist_ok=True)
+                    for plugin in path.iterdir():
+                        if (dest/plugin.name).exists():
+                            raise HTTPException(400, '多个插件目录包含同名文件')
+                        replace_path(plugin, dest/plugin.name)
+            config['plugin_directories'] = ['plugins']
         replace_path(root, staging)
         if relative.as_posix() != 'server':
             replace_path(staging/relative, staging/'server')
@@ -356,11 +399,11 @@ def prepare(root: Path, staging: Path, options: dict, java: str) -> str:
             candidate = None
     forge_args = sd / "libraries/net/minecraftforge/forge"
     has_forge_args = any(forge_args.glob("*/win_args.txt")) or any(forge_args.glob("*/unix_args.txt"))
-    if candidate is None and not (options["server_type"] == "forge" and has_forge_args):
+    if command is None and candidate is None and not (options["server_type"] == "forge" and has_forge_args):
         raise HTTPException(400, "无法识别唯一服务端核心，请在目录内保留服务端 JAR 和对应启动脚本后重新导入")
-    if candidate:
+    if candidate and command is None:
         _normalize_launch_jar(sd, candidate, options["server_type"])
-    if options["server_type"] == "forge":
+    if command is None and options["server_type"] == "forge":
         native_args = "win_args.txt" if os.name == "nt" else "unix_args.txt"
         if has_forge_args and not any(forge_args.glob(f"*/{native_args}")):
             raise HTTPException(400, f"Forge 包缺少当前系统所需的 {native_args}")
@@ -379,23 +422,18 @@ def prepare(root: Path, staging: Path, options: dict, java: str) -> str:
     for sub in ("plugins", "config", "logs"):
         (staging / sub).mkdir(exist_ok=True)
     cfg = staging / "config.yml"
-    original = yaml.safe_load(cfg.read_text(encoding="utf-8")) if cfg.exists() else {}
-    if not isinstance(original, dict):
-        original = {}
-    # Preserve language/plugin settings, but bind all runtime paths and launch
-    # commands to this newly imported instance instead of the source machine.
-    defaults = _mcdr_config(java, options["min_memory"], options["max_memory"],
-                            server_type=options["server_type"],
-                            launch=_resolve_launch(staging, options["server_type"]))
-    if options.get('extra_jvm_args'):
-        flags=shlex.split(options['extra_jvm_args'])
-        defaults['start_command'][3:3]=flags
-    original.update({key: defaults[key] for key in (
-        "working_directory", "start_command", "handler", "plugin_directories",
-        "advanced_console", "telemetry", "check_update",
-    )})
+    original = dict(config)
+    defaults = _mcdr_config(java, options['min_memory'], options['max_memory'],
+                            extra_jvm_args=options.get('extra_jvm_args', ''),
+                            server_type=options['server_type'], launch=_resolve_launch(staging, options['server_type']))
+    selected = preferences.get('handler', 'auto')
+    original['handler'] = selected if selected != 'auto' else (original.get('handler') or defaults['handler'])
+    original['start_command'] = command if command is not None else defaults['start_command']
+    original['working_directory'] = 'server'
+    original['advanced_console'] = False
     for key, value in defaults.items():
         original.setdefault(key, value)
+    options['keep_config_command'] = command is not None
     cfg.write_text(yaml.safe_dump(original, allow_unicode=True, sort_keys=False), encoding="utf-8")
     if not (staging / "permission.yml").exists():
         (staging / "permission.yml").write_text(_permission_text(), encoding="utf-8")
@@ -423,20 +461,39 @@ def prepare(root: Path, staging: Path, options: dict, java: str) -> str:
     return version
 
 
-def import_package(state: dict, session_dir: Path, report) -> int:
+def _check_review_tree(work: Path) -> None:
+    """The review directory may have been waiting on disk since a previous process."""
+    from .server_transfer import walk_error
+
+    extracted = work / 'extracted'
+    if not extracted.is_dir() or _check(extracted.lstat()) != 'directory':
+        raise HTTPException(409, '待确认的导入文件不存在')
+    if (work / 'instance').exists() or (work / 'instance').is_symlink():
+        raise HTTPException(409, '待确认的目标目录已存在，请重新导入')
+    for directory, dirs, files in os.walk(extracted, followlinks=False, onerror=walk_error):
+        for name in dirs + files:
+            _check((Path(directory) / name).lstat())
+
+
+def import_package(state: dict, session_dir: Path, report) -> int | dict:
     options = state.get('options')
     work = session_dir / "work"
-    if work.exists():
-        if work.resolve().parent != session_dir.resolve():
-            raise HTTPException(400, "导入目录不合法")
+    resuming = state.get("confirmed", False)
+    if work.is_symlink() or work.resolve() != session_dir.resolve() / 'work':
+        raise HTTPException(400, "导入目录不合法")
+    if work.exists() and not resuming:
         shutil.rmtree(work)
-    work.mkdir()
+    if not resuming:
+        work.mkdir()
     final = None
     published = False
     committed = False
+    pending_review = False
     try:
         report("校验服务器包")
-        if state.get('source')=='local':
+        if resuming:
+            _check_review_tree(work)
+        elif state.get('source')=='local':
             from .server_transfer import copy_local
             copy_local(state['source_path'],work/'extracted',report)
         else:
@@ -459,7 +516,18 @@ def import_package(state: dict, session_dir: Path, report) -> int:
                 if fallback.lower().endswith(extension):fallback=fallback[:-len(extension)];break
             if root.name!='extracted':fallback=root.name
             options=detect(root,fallback,defaults)
-        version = prepare(root, work / "instance", options, java)
+        if state.get('review'):
+            working, cfg = layout(root)
+            preview = dict(name=options['name'], server_type=options['server_type'],
+                           handler=cfg.get('handler') or HANDLERS[options['server_type']],
+                           start_command=original_command(cfg), plugin_directories=plugin_paths(cfg, working, root))
+            if not resuming:
+                pending_review = True
+                return preview
+            if preview != state.get('preview'):
+                raise HTTPException(409, '待确认的服务器配置已更改，请重新识别后导入')
+        preferences = state.get('preferences')
+        version = prepare(root, work / "instance", options, java, preferences)
         with SessionLocal() as db:
             # Serialize competing import/create transactions before choosing a
             # name/port. The resulting directory is unique and never replaces an instance.
@@ -492,6 +560,7 @@ def import_package(state: dict, session_dir: Path, report) -> int:
                 raise HTTPException(409, "端口已被其它程序占用")
             server = Server(name=options["name"], dir_name=uuid.uuid4().hex,
                             server_type=options["server_type"], mc_version=version,
+                            keep_config_command=options['keep_config_command'],
                             port=options["port"], min_memory=options["min_memory"],
                             max_memory=options["max_memory"], auto_start=False,
                             loader_version=options.get('loader_version',''),
@@ -512,5 +581,5 @@ def import_package(state: dict, session_dir: Path, report) -> int:
     finally:
         if not committed and published and final and final.exists() and final.resolve().parent == SERVERS_ROOT.resolve():
             shutil.rmtree(final)
-        if work.exists() and work.resolve().parent == session_dir.resolve():
+        if not pending_review and work.exists() and work.resolve().parent == session_dir.resolve():
             shutil.rmtree(work)

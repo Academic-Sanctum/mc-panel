@@ -209,7 +209,8 @@ export default function Settings() {
             </div>
             <div className="space-y-2">
               <Label htmlFor="base-url">面板对外基址</Label>
-              <Input id="base-url" value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="http://your-host:16824(用于游戏内图片等绝对链接)" className="font-mono" />
+              <Input id="base-url" value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="https://panel.example.com" className="font-mono" />
+              <p className="text-xs text-muted-foreground">用于生成资源包和游戏内图片的公开链接。更改后，请为已配置的实例重新选择资源包。</p>
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-2">

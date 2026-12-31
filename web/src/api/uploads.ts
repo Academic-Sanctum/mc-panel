@@ -16,6 +16,7 @@ export interface UploadTarget {
   server_id?: number
   directory?: string
   overwrite?: boolean
+  review?: boolean
   options?: ImportOptions
 }
 
@@ -24,12 +25,14 @@ export interface UploadState {
   name: string
   size: number
   received: number
-  status: 'uploading' | 'processing' | 'done' | 'error'
+  status: 'uploading' | 'processing' | 'review' | 'done' | 'error'
   stage: string
   processed: number
   total: number
   message: string
   server_id: number | null
+  original_command_supported?: boolean
+  preview?: {name: string; server_type: string; handler: string; start_command: string | string[] | null; plugin_directories: string[]}
   chunk_bytes: number
 }
 
@@ -125,6 +128,7 @@ export async function uploadFile(file: File, target: UploadTarget, onProgress: (
     throw new Error(state.message || '处理失败')
   }
   localStorage.removeItem(key)
+  if (state.status === 'review') return state
   await apiRequest(`/uploads/${state.id}`, { method: 'DELETE' }).catch(() => {})
   return state
 }
@@ -146,8 +150,19 @@ export async function waitTransfer(state: UploadState, onProgress: (state: Uploa
   if(state.status === 'error') throw new Error(state.message || '处理失败')
   return state
 }
+export interface ImportPreferences {
+  start_command: 'original' | 'panel'
+  handler: 'auto' | 'vanilla_handler' | 'forge_handler' | 'velocity_handler'
+}
+
 export function importServerSource(source: 'url' | 'local', value: string): Promise<UploadState> {
-  return apiRequest('/uploads/import', {method:'POST',body:JSON.stringify({source,...(source==='url'?{url:value}:{path:value})})})
+  return apiRequest('/uploads/import', {method:'POST',body:JSON.stringify({source,...(source==='url'?{url:value}:{path:value}),review:true})})
+}
+export function confirmImport(id: string, preferences: ImportPreferences): Promise<UploadState> {
+  return apiRequest(`/uploads/${id}/confirm`, {method:'POST', body:JSON.stringify(preferences)})
+}
+export function discardImport(id: string) {
+  return apiRequest(`/uploads/${id}`, {method:'DELETE'})
 }
 export function exportServerPackage(serverId: number): Promise<UploadState> {
   return apiRequest(`/uploads/export/${serverId}`, {method:'POST'})

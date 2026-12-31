@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { ArrowLeftRight, Check, Copy, Download, Loader2, RefreshCw, Replace, Search, Trash2, Upload, X } from 'lucide-react'
+import { ArrowLeftRight, Check, Copy, Download, Loader2, RefreshCw, Replace, Search, SearchCheck, Trash2, Upload, X } from 'lucide-react'
 
 import { ApiError } from '@/api/client'
 import {
   type InstalledMod,
+  type ModUpdate,
   type ModrinthHit,
+  checkModUpdates,
   copyModsTo,
   deleteFromLibrary,
   deleteMod,
@@ -40,6 +42,11 @@ import { useResource } from '@/lib/use-resource'
 import { cn } from '@/lib/utils'
 
 const LOADERS = ['fabric', 'forge', 'neoforge', 'quilt', 'velocity']
+
+const updateLabels: Record<ModUpdate['status'], string> = {
+  available: '可更新', current: '无新版本', missing: '无兼容版本', unknown: '未识别',
+  unchecked: '未识别', manual: '需手动处理', lookup_failed: '查询失败',
+}
 
 const stripDisabled = (n: string) => (n.endsWith('.disabled') ? n.slice(0, -'.disabled'.length) : n)
 
@@ -81,6 +88,42 @@ export default function Mods() {
     () => (serverId === null ? Promise.resolve([]) : listMods(serverId)),
     [serverId],
   )
+  const [updates, setUpdates] = useState<Map<string, ModUpdate> | null>(null)
+  const [checking, setChecking] = useState(false)
+  const [onlyUpdates, setOnlyUpdates] = useState(false)
+  const [updateError, setUpdateError] = useState('')
+  const pendingCheck = useRef<AbortController | null>(null)
+  useEffect(() => {
+    setUpdates(null)
+    setChecking(false)
+    setUpdateError('')
+    setOnlyUpdates(false)
+    return () => { pendingCheck.current?.abort() }
+  }, [serverId, server?.mc_version, server?.server_type, server?.loader_version, installed.data])
+
+  const checkUpdates = async () => {
+    if (serverId === null || checking) return
+    const controller = new AbortController()
+    pendingCheck.current = controller
+    setChecking(true)
+    setUpdateError('')
+    setUpdates(null)
+    setOnlyUpdates(false)
+    try {
+      const { rows } = await checkModUpdates(serverId, controller.signal)
+      if (controller.signal.aborted) return
+      const result = new Map(rows.map(row => [row.file_name, row]))
+      if (rows.length !== installed.data?.length || installed.data.some(m => !result.has(m.file_name))) {
+        setUpdateError('已安装模组发生变化，请刷新列表后再检查。')
+      } else setUpdates(result)
+    } catch (error) {
+      if (!controller.signal.aborted) setUpdateError(error instanceof Error ? error.message : '检查失败，请重试')
+    } finally {
+      if (!controller.signal.aborted) setChecking(false)
+    }
+  }
+  const available = Array.from(updates?.values() ?? []).filter(row => row.status === 'available').length
+  const uncertain = Array.from(updates?.values() ?? []).filter(row => !['available', 'current'].includes(row.status)).length
   const installedIds = useMemo(
     () => new Set((installed.data ?? []).map((m) => m.id.toLowerCase()).filter(Boolean)),
     [installed.data],
@@ -89,7 +132,9 @@ export default function Mods() {
     () => new Set((installed.data ?? []).map((m) => stripDisabled(m.file_name))),
     [installed.data],
   )
-  const installedPaged = usePaged(installed.data ?? [], 20)
+  const installedPaged = usePaged(onlyUpdates
+    ? (installed.data ?? []).filter(m => updates?.get(m.file_name)?.status === 'available')
+    : installed.data ?? [], 20)
 
   const uninstall = async (match: { id?: string; file?: string }) => {
     if (serverId === null || readOnly) return
@@ -182,7 +227,7 @@ export default function Mods() {
       ) : (
         <div className="space-y-4">
           {server && server.status !== 'stopped' && server.status !== 'error' ? (
-            <p className="rounded-lg border border-border/70 px-4 py-3 text-sm text-muted-foreground">请先停止服务器再修改、安装或删除模组；当前仅可查看。</p>
+            <p className="rounded-lg border border-border/70 px-4 py-3 text-sm text-muted-foreground">运行中可检查更新。修改、安装或删除模组前请先停止服务器。</p>
           ) : null}
           {(servers ?? []).find((s) => s.id === serverId)?.protected ? (
             <div className="rounded-2xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-700 dark:text-amber-300">
@@ -201,20 +246,36 @@ export default function Mods() {
             <PageSurface
               title="已安装模组"
               actions={
-                <>
-                  <Button type="button" variant="outline" className="gap-2" onClick={() => installed.refresh()} disabled={installed.loading}>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button type="button" variant="outline" size="sm" onClick={() => void checkUpdates()}
+                    disabled={checking || !!busy || installed.refreshing || !installed.data?.length}>
+                    {checking ? <Loader2 className="motion-safe:animate-spin" /> : <SearchCheck />}
+                    {checking ? '检查中…' : '检查更新'}
+                  </Button>
+                  <Button type="button" variant="outline" size="sm" className="gap-2" onClick={() => installed.refresh()} disabled={installed.refreshing}>
                     <RefreshCw className={cn('h-4 w-4', installed.loading && 'animate-spin')} />
                     刷新
                   </Button>
-                  <Button type="button" className="gap-2" onClick={() => fileRef.current?.click()} disabled={readOnly || busy === 'upload'}>
+                  <Button type="button" size="sm" className="gap-2" onClick={() => fileRef.current?.click()} disabled={readOnly || busy === 'upload'}>
                     {busy === 'upload' ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
                     上传
                   </Button>
-                </>
+                </div>
               }
               bodyClassName="p-0"
             >
-              {installed.loading && !installed.data ? (
+              {updateError && <p role="alert" className="border-b px-4 py-3 text-sm text-destructive">{updateError}</p>}
+              {updates && (
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/30 px-4 py-2 text-sm">
+                  <p role="status">已检查 {updates.size} 个模组 · {available} 个可更新{uncertain > 0 && ` · ${uncertain} 个未确认`}</p>
+                  {available > 0 && <Button size="sm" variant="ghost" aria-pressed={onlyUpdates}
+                    onClick={() => { setOnlyUpdates(!onlyUpdates); installedPaged.setPage(1) }}>
+                    {onlyUpdates ? '显示全部' : '只看可更新'}
+                  </Button>}
+                </div>
+              )}
+              {installed.error ? <p role="alert" className="p-4 text-sm text-destructive">{installed.error}</p>
+                : installed.loading && !installed.data ? (
                 <div className="flex h-40 items-center justify-center"><InlineLoader /></div>
               ) : !installed.data || installed.data.length === 0 ? (
                 <p className="py-10 text-center text-sm text-muted-foreground">还没有模组。</p>
@@ -225,19 +286,38 @@ export default function Mods() {
                       <TableRow>
                         <TableHead>名称</TableHead>
                         <TableHead>版本</TableHead>
+                        {updates && <TableHead>更新状态</TableHead>}
                         <TableHead>加载器</TableHead>
                         <TableHead>启用</TableHead>
                         <TableHead className="text-right">操作</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {installedPaged.pageItems.map((m) => (
+                      {installedPaged.pageItems.map((m) => {
+                        const update = updates?.get(m.file_name)
+                        return (
                         <TableRow key={m.file_name}>
                           <TableCell>
                             <div className="font-medium">{m.name}</div>
                             <div className="text-xs text-muted-foreground">{m.file_name}</div>
                           </TableCell>
                           <TableCell className="text-muted-foreground">{m.version || '—'}</TableCell>
+                          {updates && <TableCell className="max-w-64">
+                            {update?.status === 'available' ? (
+                              <div className="space-y-0.5">
+                                <button className="break-all text-left font-medium text-primary hover:underline disabled:cursor-default disabled:no-underline"
+                                  disabled={readOnly || !!busy} onClick={() => setVersionMod(m)}>
+                                  更新至 {update.version}
+                                </button>
+                                <div className="text-xs text-muted-foreground">{update.source}</div>
+                              </div>
+                            ) : update && (
+                              <div className="text-sm text-muted-foreground">
+                                <span className={cn(update.status === 'lookup_failed' && 'text-destructive')}>{updateLabels[update.status]}</span>
+                                <div className="text-xs">{update.status === 'current' ? update.source : update.detail}</div>
+                              </div>
+                            )}
+                          </TableCell>}
                           <TableCell className="text-muted-foreground">{m.loader || '—'}</TableCell>
                           <TableCell>
                             <Switch
@@ -247,7 +327,7 @@ export default function Mods() {
                             />
                           </TableCell>
                           <TableCell className="whitespace-nowrap text-right">
-                            {server && ['fabric', 'forge'].includes(server.server_type) && (
+                            {server && ['fabric', 'forge', 'velocity'].includes(server.server_type) && (
                               <Button
                                 type="button"
                                 variant="ghost"
@@ -275,7 +355,8 @@ export default function Mods() {
                             </Button>
                           </TableCell>
                         </TableRow>
-                      ))}
+                        )
+                      })}
                     </TableBody>
                   </Table>
                   <Pagination page={installedPaged.page} pageCount={installedPaged.pageCount} total={installedPaged.total} onPage={installedPaged.setPage} />
@@ -287,6 +368,7 @@ export default function Mods() {
                 key={`${serverId}:${versionMod.file_name}`}
                 serverId={serverId}
                 mod={versionMod}
+                suggested={updates?.get(versionMod.file_name)}
                 readOnly={readOnly}
                 onClose={() => setVersionMod(null)}
                 onChanged={version => {

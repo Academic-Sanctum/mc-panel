@@ -44,12 +44,18 @@ async function mockServers(page: Page, role = 'admin') {
 test('delete is available in the row, requires confirmation and blocks duplicate requests', async ({ page }) => {
   const state = await mockServers(page)
   const row = page.getByRole('row').filter({ hasText: '待删除实例' })
-  const button = row.getByRole('button', { name: '删除服务器', exact: true })
+  const button = row.getByRole('button', { name: /更多操作/ })
+  const remove = page.getByRole('menuitem', { name: '删除服务器' })
   await expect(button).toBeEnabled()
-  await expect(page.getByRole('row').filter({ hasText: '保护实例' }).getByRole('button', { name: '删除服务器' })).toBeDisabled()
-  await expect(page.getByRole('row').filter({ hasText: '安装实例' }).getByRole('button', { name: '删除服务器' })).toBeDisabled()
+  for (const name of ['保护实例', '安装实例']) {
+    await page.getByRole('row').filter({ hasText: name }).getByRole('button', { name: /更多操作/ }).click()
+    await expect(remove).toBeDisabled()
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole('menu')).toHaveCount(0)
+  }
 
   await button.click()
+  await remove.click()
   const confirmation = page.getByRole('dialog')
   await expect(confirmation).toContainText('删除服务器「待删除实例」')
   await expect(confirmation).toContainText('不可恢复')
@@ -59,6 +65,7 @@ test('delete is available in the row, requires confirmation and blocks duplicate
 
   state.hold = true
   await button.click()
+  await remove.click()
   await confirmation.getByRole('button', { name: '删除服务器', exact: true }).click()
   await expect.poll(() => state.deletes).toBe(1)
   await expect(button).toBeDisabled()
@@ -73,13 +80,14 @@ test('failed deletion preserves the row and allows retry', async ({ page }) => {
   state.fail = true
   const row = page.getByRole('row').filter({ hasText: '待删除实例' })
   const remove = async () => {
-    await row.getByRole('button', { name: '删除服务器', exact: true }).click()
+    await row.getByRole('button', { name: /更多操作/ }).click()
+    await page.getByRole('menuitem', { name: '删除服务器' }).click()
     await page.getByRole('dialog').getByRole('button', { name: '删除服务器', exact: true }).click()
   }
   await remove()
   await expect(page.getByText(/实例文件被占用，请稍后重试/)).toBeVisible()
   await expect(row).toBeVisible()
-  await expect(row.getByRole('button', { name: '删除服务器', exact: true })).toBeEnabled()
+  await expect(row.getByRole('button', { name: /更多操作/ })).toBeEnabled()
   state.fail = false
   await remove()
   await expect(row).toHaveCount(0)
@@ -90,7 +98,12 @@ for (const role of ['user', 'helper']) {
   test(`${role} cannot see server deletion controls`, async ({ page }) => {
     const state = await mockServers(page, role)
     await expect(page.getByRole('row').filter({ hasText: '待删除实例' })).toBeVisible()
-    await expect(page.getByRole('button', { name: '删除服务器', exact: true })).toHaveCount(0)
+    const trigger = page.getByRole('button', { name: '待删除实例 的更多操作' })
+    if (role === 'helper') {
+      await trigger.click()
+      await expect(page.getByRole('menuitem', { name: '控制台' })).toBeVisible()
+      await expect(page.getByRole('menuitem', { name: '删除服务器' })).toHaveCount(0)
+    } else await expect(trigger).toHaveCount(0)
     expect(state.deletes).toBe(0)
   })
 }

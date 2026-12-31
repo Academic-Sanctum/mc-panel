@@ -108,6 +108,7 @@ class Server(Base):
     # 子服指向的代理(velocity 实例 id);空 = 不挂在任何代理下
     proxy_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # 高级:自定义启动命令(空=按内存/java 自动生成)
+    keep_config_command: Mapped[bool] = mapped_column(default=False)
     start_command_override: Mapped[str] = mapped_column(Text, default="")
     # 高级:MCDR 语言(zh_cn / en_us;空=不修改)
     mcdr_language: Mapped[str] = mapped_column(String(16), default="")

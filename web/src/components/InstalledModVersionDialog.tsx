@@ -3,7 +3,7 @@ import { Download, Loader2 } from 'lucide-react'
 
 import { ApiError } from '@/api/client'
 import { pollJob } from '@/api/jobs'
-import { changeInstalledModVersion, listInstalledModVersions, type InstalledMod } from '@/api/mods'
+import { changeInstalledModVersion, listInstalledModVersions, type InstalledMod, type ModUpdate } from '@/api/mods'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Label } from '@/components/ui/label'
@@ -11,20 +11,22 @@ import { Progress } from '@/components/ui/progress'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { useResource } from '@/lib/use-resource'
 
-export function InstalledModVersionDialog({ serverId, mod, readOnly, onClose, onChanged }: {
+export function InstalledModVersionDialog({ serverId, mod, readOnly, suggested, onClose, onChanged }: {
   serverId: number
   mod: InstalledMod
   readOnly: boolean
+  suggested?: ModUpdate
   onClose: () => void
   onChanged: (version: string) => void
 }) {
   const versions = useResource(signal => listInstalledModVersions(serverId, mod.file_name, signal), [serverId, mod.file_name])
-  const [selected, setSelected] = useState('')
+  const [selected, setSelected] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [progress, setProgress] = useState<number | null>(null)
   const [error, setError] = useState('')
   const [jobId, setJobId] = useState<string | null>(null)
-  const choice = versions.data?.versions.find(version => version.id === selected)
+  const recommendation = suggested?.source === versions.data?.source ? suggested?.version_id : null
+  const choice = versions.data?.versions.find(version => version.id === (selected ?? recommendation))
 
   const apply = async () => {
     const catalog = versions.data
@@ -72,7 +74,7 @@ export function InstalledModVersionDialog({ serverId, mod, readOnly, onClose, on
           : versions.data?.versions.length ? (
             <div className="space-y-2">
               <Label htmlFor="installed-mod-version">目标版本</Label>
-              <Select value={selected} onValueChange={value => { setSelected(value); setError('') }}
+              <Select value={choice?.id ?? ''} onValueChange={value => { setSelected(value); setError('') }}
                 disabled={busy || !!jobId || readOnly}>
                 <SelectTrigger id="installed-mod-version" className="min-w-0">
                   <SelectValue placeholder="选择版本" />
@@ -83,7 +85,7 @@ export function InstalledModVersionDialog({ serverId, mod, readOnly, onClose, on
               </Select>
               {choice && <p className="break-all text-xs text-muted-foreground">{choice.file_name}</p>}
               <p className="text-sm text-muted-foreground">
-                {versions.data.source} · Minecraft {versions.data.mc_version}。替换后保留当前的{mod.enabled ? '启用' : '禁用'}状态。
+                {versions.data.source} · {versions.data.mc_version ? `Minecraft ${versions.data.mc_version}` : 'Velocity'}。替换后保留当前的{mod.enabled ? '启用' : '禁用'}状态。
               </p>
             </div>
           ) : <p className="py-2 text-sm text-muted-foreground">

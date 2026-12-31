@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from types import SimpleNamespace
 import unittest
@@ -295,8 +296,19 @@ def on_info(server, info):
                 self.fail(f'{path.name} missing, exit={proc.poll()}, log='
                           + (logs.read_text(encoding='utf-8')[-6000:] if logs.exists() else 'absent'))
 
+            # Windows pipes can fill before MCDR starts the fixture. Drain only
+            # startup logs, then hand the pipe to the disconnect test itself.
+            def drain_startup():
+                for line in proc.stdout:
+                    if b"Done (0.1s)!" in line:
+                        return
+
+            reader = threading.Thread(target=drain_startup, daemon=True)
+            reader.start()
             try:
                 await_file(root / 'server/ready')
+                reader.join(timeout=10)
+                self.assertFalse(reader.is_alive(), "MCDR did not forward the startup message")
                 if close_input:
                     proc.stdin.close()
                     proc.stdin = None
@@ -336,6 +348,7 @@ def on_info(server, info):
                     psutil.wait_procs(children, timeout=5)
                 if proc.stdin is not None:
                     proc.stdin.close()
+                reader.join(timeout=5)
                 proc.stdout.close()
 
 

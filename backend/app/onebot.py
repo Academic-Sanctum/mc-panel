@@ -560,8 +560,8 @@ async def _cmd_restart_server(qq_group: int, server_ids: list[int], body: str) -
             client.send_group(qq_group, f"未找到服务器:{target}")
             return
         settings = get_settings_row(db)
-        if server.java_path_override:
-            java_path = server.java_path_override
+        if server.keep_config_command or server.java_path_override:
+            java_path = server.java_path_override or None
         else:
             installs = detect_installs(get_java_paths(settings))
             java_path, _err = choose_java(server.mc_version, installs, settings.java_command)
@@ -575,6 +575,7 @@ async def _cmd_restart_server(qq_group: int, server_ids: list[int], body: str) -
         client.send_group(qq_group, f"{server.name} 当前在线 {len(online)} 人,发 % {target} -f 可强制重启")
         return
     try:
+        manager.check_start_compatibility(server)
         if running:
             await manager.stop(server)
             for _ in range(60):

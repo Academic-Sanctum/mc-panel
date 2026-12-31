@@ -79,9 +79,17 @@ for (const [role, verified] of [['user', false], ['user', true], ['helper', fals
       const row = page.getByRole('row').filter({ hasText: name })
       await expect(row).toBeVisible()
       const owns = role === 'helper' || name === '自己的存档'
-      await expect(row.getByTitle('下载', { exact: true })).toHaveCount(owns ? 1 : 0)
-      for (const action of ['恢复', '编辑', '删除']) {
-        await expect(row.getByTitle(action, { exact: true })).toHaveCount(owns && (verified || role === 'helper') ? 1 : 0)
+      const menu = row.getByRole('button', { name: /更多操作/ })
+      const mutable = owns && (verified || role === 'helper')
+      await expect(menu).toHaveCount(owns ? 1 : 0)
+      await expect(row.getByRole('button', { name: '恢复' })).toHaveCount(mutable ? 1 : 0)
+      if (owns) {
+        await menu.click()
+        await expect(page.getByRole('menuitem', { name: '下载' })).toBeVisible()
+        for (const action of ['编辑', '删除']) {
+          await expect(page.getByRole('menuitem', { name: action })).toHaveCount(mutable ? 1 : 0)
+        }
+        await page.keyboard.press('Escape')
       }
     }
   })
@@ -92,7 +100,8 @@ for (const role of ['helper', 'admin', 'owner']) {
     const { commands } = await openPage(page, 'servers', role)
     for (const name of ['普通实例', '保护实例']) {
       const row = page.getByRole('row').filter({ hasText: name })
-      await row.getByTitle('控制台', { exact: true }).click()
+      await row.getByRole('button', { name: /更多操作/ }).click()
+      await page.getByRole('menuitem', { name: '控制台' }).click()
       const dialog = page.getByRole('dialog')
       await expect(dialog.getByText('测试日志', { exact: true })).toBeVisible()
       if (role === 'helper') {
@@ -110,8 +119,10 @@ for (const role of ['helper', 'admin', 'owner']) {
       await expect(dialog).toHaveCount(0)
     }
     if (role === 'helper') expect(commands).toEqual([])
-    else await expect(page.getByRole('row').filter({ hasText: '保护安装失败' })
-      .getByRole('button', { name: '实例受保护，请先取消保护', exact: true })).toBeDisabled()
+    else {
+      await page.getByRole('button', { name: '保护安装失败 的更多操作' }).click()
+      await expect(page.getByRole('menuitem', { name: '重试安装' })).toBeDisabled()
+    }
   })
 }
 

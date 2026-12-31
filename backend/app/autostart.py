@@ -47,7 +47,7 @@ async def autostart(manager, start=None) -> None:
                 manager._queued.discard(s.id)
                 if manager.get_status(s) != "stopped":
                     continue
-                if s.java_path_override:
+                if getattr(s, 'keep_config_command', False) or s.java_path_override:
                     java_path = s.java_path_override
                 else:
                     java_path, err = choose_java(s.mc_version, installs, java_cmd)

@@ -86,6 +86,7 @@ class RuntimeHost:
 
     def snapshot(self):
         return dict(epoch=self.epoch, sequence=self.sequence,
+                    supports_config_command=True,
                     processes=[self.state(sid) for sid in self.manager._procs],
                     queued=list(self.manager._queued), stopping=self.stopping)
 

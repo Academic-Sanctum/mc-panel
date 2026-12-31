@@ -18,6 +18,8 @@ import { useAuth } from '@/components/auth-context'
 import { ArchiveVersionSelect } from '@/components/ArchiveVersionSelect'
 import { useConfirm } from '@/components/ui/dialog-context'
 import { InlineLoader } from '@/components/PageLoader'
+import { RowActions } from '@/components/RowActions'
+import { DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu'
 import { PageShell, PageSurface } from '@/components/layout/PageScaffold'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -176,26 +178,23 @@ export default function Archives() {
                     <TableCell className="text-muted-foreground">{new Date(a.created_at).toLocaleString()}</TableCell>
                     <TableCell className="text-right">
                       <div className="flex items-center justify-end gap-1">
-                        {mine(a) ? (
-                          <Button type="button" variant="ghost" size="icon" className="h-8 w-8 text-muted-foreground hover:text-foreground" disabled={busy === a.id} title="下载" onClick={() => onDownload(a)}>
-                            {busy === a.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
-                          </Button>
-                        ) : null}
-                        {canOperate && mine(a) ? (
-                          <Button type="button" variant="ghost" size="icon" className="h-8 w-8 text-muted-foreground hover:text-foreground" disabled={busy === a.id} title="恢复" onClick={() => setRestoreFor(a)}>
-                            <RotateCcw className="h-4 w-4" />
-                          </Button>
-                        ) : null}
-                        {canOperate && mine(a) ? (
-                          <Button type="button" variant="ghost" size="icon" className="h-8 w-8 text-muted-foreground hover:text-foreground" disabled={busy === a.id} title="编辑" onClick={() => setEditFor(a)}>
-                            <Pencil className="h-4 w-4" />
-                          </Button>
-                        ) : null}
-                        {canOperate && mine(a) ? (
-                          <Button type="button" variant="ghost" size="icon" className="h-8 w-8 text-muted-foreground hover:text-destructive" disabled={busy === a.id} title="删除" onClick={() => onDelete(a)}>
-                            <Trash2 className="h-4 w-4" />
-                          </Button>
-                        ) : null}
+                        {mine(a) && <>
+                          {canOperate && (
+                            <Button type="button" variant="outline" size="sm" disabled={busy === a.id} onClick={() => setRestoreFor(a)}>
+                              <RotateCcw />恢复
+                            </Button>
+                          )}
+                          <RowActions name={a.name} busy={busy === a.id}>
+                            <DropdownMenuItem onSelect={() => void onDownload(a)}><Download />下载</DropdownMenuItem>
+                            {canOperate && <>
+                              <DropdownMenuItem onSelect={() => setEditFor(a)}><Pencil />编辑</DropdownMenuItem>
+                              <DropdownMenuSeparator />
+                              <DropdownMenuItem className="text-destructive focus:text-destructive" onSelect={() => void onDelete(a)}>
+                                <Trash2 />删除
+                              </DropdownMenuItem>
+                            </>}
+                          </RowActions>
+                        </>}
                       </div>
                     </TableCell>
                   </TableRow>

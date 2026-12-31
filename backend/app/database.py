@@ -46,6 +46,7 @@ _COLUMN_MIGRATIONS = {
         "loader_version": "VARCHAR(64) DEFAULT ''",
         "group_id": "INTEGER",
         "proxy_id": "INTEGER",
+        "keep_config_command": "BOOLEAN NOT NULL DEFAULT 0",
         "start_command_override": "TEXT DEFAULT ''",
         "mcdr_language": "VARCHAR(16) DEFAULT ''",
         "startup_commands": "TEXT DEFAULT '[]'",

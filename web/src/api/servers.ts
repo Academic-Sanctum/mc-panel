@@ -255,10 +255,10 @@ export function getProperties(id: number): Promise<ServerProperties> {
   )
 }
 
-export function updateProperties(id: number, properties: ServerProperties): Promise<ServerProperties> {
+export function updateProperties(id: number, properties: ServerProperties, resourcePackFile?: string): Promise<ServerProperties> {
   return apiRequest<{ properties: ServerProperties }>(`/servers/${id}/properties`, {
     method: 'PATCH',
-    body: JSON.stringify({ properties }),
+    body: JSON.stringify({ properties, resource_pack_file: resourcePackFile }),
   }).then((r) => r.properties)
 }
 

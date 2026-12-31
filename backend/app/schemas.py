@@ -154,7 +154,8 @@ class PropertiesResponse(BaseModel):
 
 
 class PropertiesUpdate(BaseModel):
-    properties: dict[str, str]
+    properties: dict[str, str] = Field(default_factory=dict)
+    resource_pack_file: str | None = Field(default=None, min_length=1, max_length=240)
 
 
 class InstallProgress(BaseModel):

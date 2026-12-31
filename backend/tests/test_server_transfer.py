@@ -216,6 +216,85 @@ class TransferTests(unittest.TestCase):
         self.assertEqual((sd/'.fabric/server/26.2-server.jar').read_bytes(), game)
         self.assertFalse((sd/'fabric-server-launcher.properties').exists())
 
+    def test_confirm_import_preserves_command_and_plugin_layout(self):
+        import yaml
+        from app.mcdr import MCDRManager
+
+        source = self.root / 'review-source'
+        (source / 'game').mkdir(parents=True)
+        (source / 'custom_plugins').mkdir()
+        (source / 'custom_plugins/example.mcdr').write_bytes(b'plugin')
+        command = ['custom java', '-jar', 'game core.jar']
+        config = dict(start_command=command, working_directory='game', handler='custom_handler',
+                      plugin_directories=['custom_plugins', 'game/extensions'], telemetry=True)
+        (source / 'config.yml').write_text(yaml.safe_dump(config), encoding='utf8')
+        (source / 'game/game core.jar').write_bytes(b'fixture')
+        for mode, handler in [('original', 'auto'), ('panel', 'forge_handler')]:
+            result = self.client.post('/uploads/import', json={'source': 'local', 'path': str(source), 'review': True})
+            uid = result.json()['id']
+            state = self.wait(uid)
+            self.assertEqual(state['status'], 'review', state)
+            self.assertIsNone(state['server_id'])
+            self.assertEqual(state['preview']['handler'], 'custom_handler')
+            self.assertEqual(state['preview']['start_command'], command)
+            response = self.client.post(f'/uploads/{uid}/confirm', json={'start_command': mode, 'handler': handler})
+            self.assertEqual(response.status_code, 202, response.text)
+            state = self.wait(uid)
+            self.assertEqual(state['status'], 'done', state)
+            with self.sessions() as db:
+                server = db.get(Server, state['server_id'])
+                instance = self.servers / server.dir_name
+                manager = MCDRManager()
+                manager.instance_dir = lambda _: instance
+                manager.apply_start_command(server, java='panel-java')
+                self.assertTrue(manager._core_installed(server))
+                cfg = yaml.safe_load((instance / 'config.yml').read_text(encoding='utf8'))
+                self.assertEqual(cfg['handler'], 'custom_handler' if handler == 'auto' else handler)
+                self.assertTrue(cfg['telemetry'])
+                self.assertEqual(cfg['plugin_directories'], ['custom_plugins', 'server/extensions'])
+                self.assertTrue((instance / 'custom_plugins/example.mcdr').is_file())
+                if mode == 'original':
+                    self.assertEqual(cfg['start_command'], command)
+                else:
+                    self.assertEqual(cfg['start_command'][0], 'panel-java')
+
+    def test_review_ownership_confirmation_and_staging_changes(self):
+        from app import uploads
+        data, _, _ = self.fabric_package()
+        uid = self.create(name='import.zip', size=len(data), kind='package', server_id=None, review=True)
+        self.assertEqual(self.chunk(uid, data).status_code, 200)
+        self.assertEqual(self.finish(uid)['status'], 'review')
+        path = f'/uploads/{uid}/confirm'
+        self.user.id = 11
+        self.assertEqual(self.client.post(path, json={}).status_code, 404)
+        self.user.id = 10
+        self.assertEqual(self.client.post(path, json={'handler': 'invalid'}).status_code, 422)
+        cfg = uploads.folder(uid) / 'work/extracted/pack/config.yml'
+        cfg.write_text(cfg.read_text().replace('java -Xms', 'modified -Xms'))
+        self.assertEqual(self.client.post(path, json={}).status_code, 202)
+        state = self.wait(uid)
+        self.assertEqual(state['status'], 'error', state)
+        self.assertIn('已更改', state['message'])
+        self.assertEqual(self.client.post(path, json={}).status_code, 409)
+        self.assertEqual([p.name for p in self.servers.iterdir()], ['existing'])
+
+    def test_review_validates_handler_and_directory_mapping(self):
+        import yaml
+        root = self.root / 'source'
+        (root / 'game').mkdir(parents=True)
+        config = dict(working_directory='game', start_command='java -jar demo.jar', handler={'bad': 1})
+        path = root / 'config.yml'
+        path.write_text(yaml.safe_dump(config))
+        with self.assertRaisesRegex(HTTPException, 'handler'):
+            server_import.layout(root)
+        config.update(handler='forge_handler', plugin_directories=['custom\\plugins', 'game/plugins'])
+        path.write_text(yaml.safe_dump(config))
+        self.assertEqual(server_import.plugin_paths(config, root / 'game', root),
+                         ['custom/plugins', 'server/plugins'])
+        (root / 'server').mkdir()
+        with self.assertRaisesRegex(HTTPException, '冲突'):
+            server_import.layout(root)
+
     def test_legacy_core_reads_world_version(self):
         import nbtlib
         source=self.root/'legacy'

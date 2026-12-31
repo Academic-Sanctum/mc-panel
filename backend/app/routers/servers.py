@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import secrets
 import uuid
 
@@ -32,6 +33,7 @@ from ..deps import (
 )
 from ..java import choose_java, detect_installs, get_java_paths, required_java_major
 from ..mcdr import manager
+from . import resource_packs
 from ..models import ProxyCustomBackend, Server, ServerGroup, User
 from ..schemas import (
     CreateServerResponse,
@@ -59,6 +61,9 @@ COMMON_PROPERTY_KEYS = [
     "pvp",
     "online-mode",
     "level-seed",
+    "resource-pack",
+    "resource-pack-sha1",
+    "require-resource-pack",
 ]
 from .. import ports as port_utils
 from .. import proxy as proxy_mod
@@ -539,6 +544,8 @@ async def update_server(
 
     # 高级:自定义启动命令 / MCDR 语言 / 自启指令 / 自启优先级
     if "start_command_override" in payload.model_fields_set:
+        if payload.start_command_override or server.start_command_override:
+            server.keep_config_command = False
         server.start_command_override = payload.start_command_override or ""
         start_cmd_changed = True
     if "mcdr_language" in payload.model_fields_set:
@@ -676,10 +683,46 @@ def update_properties(
     _: str = Depends(require_admin),
     db: Session = Depends(get_db),
 ) -> PropertiesResponse:
+    """选库中资源包时传 resource_pack_file，面板生成公开直链和 SHA-1。自定义地址传 properties 中的 resource-pack，可选 resource-pack-sha1 和 require-resource-pack。传空地址可清除资源包。"""
     server = _get_server_or_404(db, server_id)
+    ensure_not_protected(server)
+    if server.server_type == "velocity":
+        raise HTTPException(400, "Velocity 不使用 server.properties")
     updates = {
         k: str(v) for k, v in payload.properties.items() if k in COMMON_PROPERTY_KEYS
     }
+    for value in updates.values():
+        if re.search(r"[\r\n\x00]", value) or (len(value) - len(value.rstrip("\\"))) % 2:
+            raise HTTPException(400, "服务器属性不允许换行或未转义的行末反斜杠")
+    current = manager.read_properties(server)
+    if payload.resource_pack_file:
+        pack = resource_packs.pack_info(payload.resource_pack_file, resource_packs.public_base(db))
+        if not pack.public_url:
+            raise HTTPException(409, "请先在系统设置中填写公网可达的面板对外基址")
+        if (updates.get("resource-pack-sha1", pack.sha1) != pack.sha1
+                or updates.get("resource-pack", pack.public_url) != pack.public_url):
+            raise HTTPException(409, "资源包或对外基址已变化，请重新选择")
+        updates["resource-pack"] = pack.public_url
+        updates["resource-pack-sha1"] = pack.sha1
+    if "resource-pack" in updates:
+        url = updates["resource-pack"].strip()
+        updates["resource-pack"] = resource_packs.validate_url(url) if url else ""
+        if not url or url != current.get("resource-pack", ""):
+            updates.setdefault("resource-pack-sha1", "")
+            updates["resource-pack-id"] = ""
+        if not url:
+            updates["resource-pack-sha1"] = ""
+            updates["require-resource-pack"] = "false"
+    if "resource-pack-sha1" in updates:
+        digest = updates["resource-pack-sha1"].strip().lower()
+        if digest and not re.fullmatch(r"[0-9a-f]{40}", digest):
+            raise HTTPException(400, "资源包 SHA-1 应为 40 位十六进制字符")
+        updates["resource-pack-sha1"] = digest
+    if updates.get("require-resource-pack", "false") not in ("true", "false"):
+        raise HTTPException(400, "强制使用资源包应为 true 或 false")
+    if ((updates.get("require-resource-pack") == "true" or updates.get("resource-pack-sha1"))
+            and not updates.get("resource-pack", current.get("resource-pack"))):
+        raise HTTPException(400, "请先设置资源包直链")
     if updates:
         manager.write_properties(server, updates)
         manager.mark_needs_restart(server.id)
@@ -783,8 +826,8 @@ async def start_server(
     if not manager.is_running(server.id) and not port_utils.is_port_free(server.port):
         raise HTTPException(status_code=400, detail=f"端口 {server.port} 已被占用,无法启动")
     settings = get_settings_row(db)
-    if server.java_path_override:
-        java_path = server.java_path_override
+    if server.keep_config_command or server.java_path_override:
+        java_path = server.java_path_override or None
     else:
         installs = detect_installs(get_java_paths(settings))
         java_path, java_error = choose_java(server.mc_version, installs, settings.java_command)

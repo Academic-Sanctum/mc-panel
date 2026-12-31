@@ -59,8 +59,12 @@ def save(state: dict) -> None:
 
 
 def public(state: dict) -> dict:
-    keys = ("id", "name", "size", "received", "status", "stage", "processed", "total", "message", "server_id")
-    return {**{k: state.get(k) for k in keys}, "chunk_bytes": CHUNK_BYTES}
+    keys = ("id", "name", "size", "received", "status", "stage", "processed", "total", "message", "server_id", "preview")
+    result = {**{k: state.get(k) for k in keys}, "chunk_bytes": CHUNK_BYTES}
+    if state["status"] == "review":
+        from .mcdr import manager
+        result["original_command_supported"] = manager.supports_config_command
+    return result
 
 
 def owned(uid: str, user_id: int) -> dict:
@@ -177,6 +181,11 @@ def process(uid: str) -> None:
             server_id = import_package(state, folder(uid), lambda *args: progress(uid, *args))
         with _guard:
             state = read(uid)
+            if isinstance(server_id, dict):
+                state.update(status="review", stage="待确认", preview=server_id)
+                save(state)
+                return
+            state.pop("preview", None)
             state.update(status="done", stage="完成", server_id=server_id)
             save(state)
         (folder(uid) / "data.part").unlink(missing_ok=True)
@@ -192,7 +201,8 @@ async def _run(uid: str) -> None:
     try:
         await asyncio.to_thread(process, uid)
     finally:
-        _tasks.pop(uid, None)
+        if _tasks.get(uid) is asyncio.current_task():
+            _tasks.pop(uid, None)
 
 
 async def _export(uid: str, server) -> None:
@@ -236,11 +246,22 @@ def export(server, user_id: int) -> dict:
 def complete(uid: str, user_id: int) -> dict:
     with _guard:
         state = owned(uid, user_id)
-        if state["status"] in ("processing", "done", "error"):
+        if state["status"] in ("processing", "review", "done", "error"):
             return public(state)
         if state["received"] != state["size"]:
             raise HTTPException(409, "文件尚未上传完成")
         state.update(status="processing", stage="等待处理")
+        save(state)
+        _tasks[uid] = asyncio.create_task(_run(uid))
+        return public(state)
+
+
+def confirm(uid: str, user_id: int, preferences: dict) -> dict:
+    with _guard:
+        state = owned(uid, user_id)
+        if state['status'] != 'review':
+            raise HTTPException(409, '任务不在待确认状态')
+        state.update(status='processing', stage='创建实例', confirmed=True, preferences=preferences)
         save(state)
         _tasks[uid] = asyncio.create_task(_run(uid))
         return public(state)

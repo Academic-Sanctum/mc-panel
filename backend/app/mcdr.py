@@ -236,6 +236,7 @@ class MCDRManager:
         self._runtime_task = None
         self._runtime_cursor = 0
         self._runtime_epoch = None
+        self._runtime_supports_config_command = False
         self._runtime_error = None
         # server_id -> asyncio subprocess
         self._procs: dict[int, asyncio.subprocess.Process] = {}
@@ -289,6 +290,7 @@ class MCDRManager:
         if self._runtime_epoch is not None and self._runtime_epoch != snapshot['epoch']:
             self._runtime_cursor = snapshot['sequence']
         self._runtime_epoch = snapshot['epoch']
+        self._runtime_supports_config_command = snapshot.get('supports_config_command') is True
         if snapshot.get('stopping'):
             raise RuntimeUnavailable('MCDR 托管服务正在停止，已阻止操作')
         current = {}
@@ -402,8 +404,19 @@ class MCDRManager:
     def needs_restart(self, server_id: int) -> bool:
         return server_id in self._needs_restart and self.is_running(server_id)
 
+    @property
+    def supports_config_command(self) -> bool:
+        return self._runtime is None or self._runtime_supports_config_command
+
+    def check_start_compatibility(self, server: Server) -> None:
+        # Older hosts silently drop unknown Server fields and can overwrite start_command.
+        if server.keep_config_command and not self.supports_config_command:
+            raise RuntimeError("当前托管服务不支持保留原启动命令，请在维护时更新并重启托管服务")
+
     def _core_installed(self, server: Server) -> bool:
         """核心是否已就绪。Forge 现代版无 server.jar,改判 args 文件 / forge jar。"""
+        if server.keep_config_command:
+            return (self.instance_dir(server) / "config.yml").is_file()
         sd = self.instance_dir(server) / "server"
         if server.server_type == "forge":
             args_file = "win_args.txt" if os.name == "nt" else "unix_args.txt"
@@ -732,7 +745,7 @@ class MCDRManager:
         override = (getattr(server, "start_command_override", "") or "").strip()
         if override:
             data["start_command"] = override
-        else:
+        elif not server.keep_config_command:
             if java is None:
                 cmd = data.get("start_command")
                 java = cmd[0] if isinstance(cmd, list) and cmd else "java"
@@ -757,6 +770,9 @@ class MCDRManager:
                 if not stripped or stripped.startswith("#") or "=" not in line:
                     continue
                 key, value = line.split("=", 1)
+                if key.strip() == "resource-pack":
+                    # java.util.Properties escapes these characters when rewriting the URL.
+                    value = re.sub(r"\\([:=!# ])", r"\1", value)
                 result[key.strip()] = value
         return result
 
@@ -963,6 +979,7 @@ class MCDRManager:
                 or (task is not None and not task.done())):
             raise RuntimeError("安装中或面板正在关闭")
         if self._runtime:
+            self.check_start_compatibility(server)
             values = {column.name: getattr(server, column.name) for column in Server.__table__.columns}
             # Dates are not needed by process control and are not JSON values.
             values = {key: value for key, value in values.items() if value is None or isinstance(value, (str, int, float, bool))}

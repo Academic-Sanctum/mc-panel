@@ -37,6 +37,9 @@ import { type ServerGroup, createGroup, deleteGroup, listGroups, updateGroup } f
 import { useAuth } from '@/components/auth-context'
 import { useConfirm, usePrompt } from '@/components/ui/dialog-context'
 import { InlineLoader } from '@/components/PageLoader'
+import { RowActions } from '@/components/RowActions'
+import { ResourcePackTarget } from '@/components/ResourcePackTarget'
+import { DropdownMenuItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu'
 import { PageShell, PageSurface } from '@/components/layout/PageScaffold'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -451,7 +454,7 @@ export default function Servers() {
                 onDragEnd={handleDrop}
               >
               <SortableContext items={displayed.map((server) => server.id)} strategy={verticalListSortingStrategy}>
-              <Table className={canHelper ? "min-w-[1300px]" : "min-w-[700px]"}>
+              <Table className={canHelper ? "min-w-[1040px]" : "min-w-[700px]"}>
                 <TableHeader>
                   <TableRow>
                     <TableHead className="w-8 px-1" />
@@ -520,76 +523,40 @@ export default function Servers() {
                         </TableCell>
                         <TableCell>
                           <div className="flex items-center justify-end gap-1.5">
-                            {canAdmin ? <Button type="button" variant="ghost" size="icon" className="h-8 w-8 text-muted-foreground" title="整包导出" aria-label="整包导出" disabled={!['stopped','error','new_setup'].includes(server.status)} onClick={() => setExportServer(server)}><Download className="h-4 w-4" /></Button> : null}
-                            {canAdmin ? <Button type="button" variant="ghost" size="icon" className="h-8 w-8 text-muted-foreground" title="浏览服务器文件" aria-label="浏览服务器文件" onClick={() => setFilesServer(server)}><FolderOpen className="h-4 w-4" /></Button> : null}
-                            {canAdmin ? <Button type="button" variant="ghost" size="icon" className="h-8 w-8 text-muted-foreground" title="编辑开服自动执行指令" aria-label="编辑开服自动执行指令" disabled={installing} onClick={() => { setCommandsServer(server); setCommandsDraft((server.startup_commands ?? []).join('\n')) }}><MessageSquare className="h-4 w-4" /></Button> : null}
-                            {canAdmin ? (
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="icon"
-                                className="h-8 w-8 text-muted-foreground hover:text-foreground"
-                                disabled={server.status === 'installing'}
-                                title="编辑"
-                                onClick={() => setEditServer(server)}
-                              >
-                                <Pencil className="h-4 w-4" />
-                              </Button>
-                            ) : null}
-                            {canHelper ? (
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="icon"
-                                className="h-8 w-8 text-muted-foreground hover:text-foreground"
-                                disabled={server.status === 'installing' || server.status === 'new_setup'}
-                                title="控制台"
-                                onClick={() => setConsoleServer(server)}
-                              >
-                                <Terminal className="h-4 w-4" />
-                              </Button>
-                            ) : null}
                             <ServerLifecycleButton server={server} onChanged={refresh} />
-                            {canAdmin && installing ? (
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="icon"
-                                className="h-8 w-8 text-muted-foreground hover:text-destructive"
-                                disabled={busy}
-                                title="终止安装"
-                                onClick={() => runAction(server.id, () => cancelInstall(server.id), '已终止安装')}
-                              >
-                                <Ban className="h-4 w-4" />
-                              </Button>
-                            ) : null}
-                            {canAdmin && (server.status === 'error' || server.status === 'new_setup') ? (
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="icon"
-                                className="h-8 w-8 text-muted-foreground hover:text-foreground"
-                                disabled={busy || server.protected}
-                                title={server.protected ? '实例受保护，请先取消保护' : '重试安装'}
-                                onClick={() => runAction(server.id, () => reinstallServer(server.id), '已开始重新安装')}
-                              >
-                                <Download className="h-4 w-4" />
-                              </Button>
-                            ) : null}
-                            {canAdmin ? (
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="icon"
-                                className="h-8 w-8 text-destructive hover:bg-destructive/10 hover:text-destructive"
-                                title={server.protected ? '实例受保护，请先取消保护' : installing ? '请先终止安装' : '删除服务器'}
-                                aria-label="删除服务器"
-                                disabled={busyId !== null || server.protected || installing}
-                                onClick={() => void removeServer(server)}
-                              >
-                                {deletingId === server.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
-                              </Button>
-                            ) : null}
+                            {canHelper && (
+                              <RowActions name={server.name} busy={deletingId === server.id}>
+                                <DropdownMenuItem disabled={installing || server.status === 'new_setup'} onSelect={() => setConsoleServer(server)}>
+                                  <Terminal />控制台
+                                </DropdownMenuItem>
+                                {canAdmin && <>
+                                  <DropdownMenuItem onSelect={() => setFilesServer(server)}><FolderOpen />浏览服务器文件</DropdownMenuItem>
+                                  <DropdownMenuItem disabled={installing} onSelect={() => setEditServer(server)}><Pencil />编辑实例</DropdownMenuItem>
+                                  <DropdownMenuItem disabled={installing} onSelect={() => {
+                                    setCommandsServer(server)
+                                    setCommandsDraft((server.startup_commands ?? []).join('\n'))
+                                  }}><MessageSquare />开服自动执行指令</DropdownMenuItem>
+                                  <DropdownMenuItem disabled={!['stopped', 'error', 'new_setup'].includes(server.status)}
+                                    onSelect={() => setExportServer(server)}><Download />整包导出</DropdownMenuItem>
+                                  {installing && (
+                                    <DropdownMenuItem disabled={busy} onSelect={() => void runAction(server.id, () => cancelInstall(server.id), '已终止安装')}>
+                                      <Ban />终止安装
+                                    </DropdownMenuItem>
+                                  )}
+                                  {(server.status === 'error' || server.status === 'new_setup') && (
+                                    <DropdownMenuItem disabled={busy || server.protected}
+                                      onSelect={() => void runAction(server.id, () => reinstallServer(server.id), '已开始重新安装')}>
+                                      <Download />重试安装
+                                    </DropdownMenuItem>
+                                  )}
+                                  <DropdownMenuSeparator />
+                                  <DropdownMenuItem className="text-destructive focus:text-destructive" disabled={busyId !== null || server.protected || installing}
+                                    onSelect={() => void removeServer(server)}>
+                                    <Trash2 />删除服务器
+                                  </DropdownMenuItem>
+                                </>}
+                              </RowActions>
+                            )}
                           </div>
                         </TableCell>
                       </SortableServerRow>
@@ -1025,6 +992,7 @@ function EditServerDialog({
   const [commandPreview, setCommandPreview] = useState('')
   const [commandPreviewError, setCommandPreviewError] = useState('')
   const [props, setProps] = useState<Record<string, string>>({})
+  const [packTarget, setPackTarget] = useState<string | null>(null)
   const [velCfg, setVelCfg] = useState<VelocityConfig>({ motd: '', show_max_players: 500, online_mode: true, forwarding_mode: 'NONE', servers: [], try_servers: [] })
   const [versions, setVersions] = useState<string[]>([])
   const [versionsLoading, setVersionsLoading] = useState(false)
@@ -1062,6 +1030,7 @@ function EditServerDialog({
   useEffect(() => {
     if (!server) return
     setTab('basic')
+    setPackTarget(null)
     setName(server.name)
     setVersion(server.mc_version)
     setLoaderVersion(server.loader_version)
@@ -1267,11 +1236,29 @@ function EditServerDialog({
       showToast('error', configError || '配置尚未加载完成，请稍候再保存')
       return
     }
+    if (!isVelocity && packTarget === 'custom') {
+      const value = (props['resource-pack'] ?? '').trim()
+      try {
+        const url = new URL(value)
+        if (!/^https?:\/\//i.test(value) || url.username || url.password || /[\s\\#]|%(?![a-f\d]{2})/i.test(value)) throw new Error()
+      } catch {
+        setTab('properties')
+        showToast('error', '请填写有效的 HTTP 或 HTTPS 直链，或选择“不使用资源包”')
+        return
+      }
+      if (props['resource-pack-sha1'] && !/^[0-9a-f]{40}$/i.test(props['resource-pack-sha1'])) {
+        setTab('properties')
+        showToast('error', '资源包 SHA-1 应为 40 位十六进制字符，也可留空')
+        return
+      }
+    }
     setSubmitting(true)
     let modReinstallTarget: ModReinstallTarget | undefined
     try {
       const coreChanged = version !== server.mc_version || loaderVersion !== server.loader_version
-      const saved = await updateServer(server.id, {
+      const configChanged = JSON.stringify(isVelocity ? velCfg : props) !== initialConfig
+      const lockAfterSave = protectedFlag && configChanged
+      const draft = {
         name: name.trim(),
         min_memory: minMemory.trim() || '1G',
         max_memory: maxMemory.trim() || '2G',
@@ -1280,25 +1267,35 @@ function EditServerDialog({
         loader_version: needsLoader ? loaderVersion : undefined,
         extra_jvm_args: extraJvm,
         java_path_override: javaOverride,
-        protected: protectedFlag,
+        protected: lockAfterSave ? undefined : protectedFlag,
         group_id: groupId,
         start_command_override: startCmd,
         mcdr_language: mcdrLang,
         startup_commands: startupCmds.split('\n').map((c) => c.trim()).filter(Boolean),
-      })
-      if (saved.mc_version !== server.mc_version && !saved.protected && (editType === 'fabric' || editType === 'forge')) {
+      }
+      const patch = Object.fromEntries(Object.entries(draft).filter(([key, value]) =>
+        value !== undefined && JSON.stringify(value) !== JSON.stringify(server[key as keyof ServerSummary])))
+      const saved = Object.keys(patch).length ? await updateServer(server.id, patch) : server
+      if (saved.mc_version !== server.mc_version && !protectedFlag && (editType === 'fabric' || editType === 'forge')) {
         modReinstallTarget = { serverId: server.id, name: saved.name, loader: editType, previousVersion: server.mc_version, mcVersion: saved.mc_version }
       }
       // Basic-only edits must not rewrite fetched (possibly stale) config.
-      if (JSON.stringify(isVelocity ? velCfg : props) !== initialConfig) {
+      if (configChanged) {
         if (isVelocity) {
           await updateVelocityConfig(server.id, velCfg)
         } else {
           const original = JSON.parse(initialConfig) as Record<string, string>
-          const toWrite = Object.fromEntries(Object.entries(props).filter(([key, value]) => value !== '' && value !== original[key]))
-          if (Object.keys(toWrite).length) await updateProperties(server.id, toWrite)
+          const toWrite = Object.fromEntries(Object.entries(props).filter(([key, value]) =>
+            value !== original[key] && (value !== '' || key === 'resource-pack' || key === 'resource-pack-sha1')))
+          const file = packTarget?.startsWith('file:') ? packTarget.slice(5) : undefined
+          if (file) {
+            toWrite['resource-pack'] = props['resource-pack']
+            toWrite['resource-pack-sha1'] = props['resource-pack-sha1']
+          }
+          if (Object.keys(toWrite).length) await updateProperties(server.id, toWrite, file)
         }
       }
+      if (lockAfterSave) await updateServer(server.id, { protected: true })
       if (!active.current) return
       showToast('success', coreChanged ? '已保存,正在重新安装核心' : '已保存')
       onSaved(modReinstallTarget)
@@ -1424,7 +1421,7 @@ function EditServerDialog({
 
           {/* 服务器属性 / Velocity 配置 */}
           <TabsContent value="properties" className="space-y-4 py-2">
-            <fieldset disabled={!configReady || submitting} className="min-w-0 space-y-4">
+            <fieldset disabled={!configReady || submitting || locked} className="min-w-0 space-y-4">
             {isVelocity ? (
               <>
                 <div className="space-y-2">
@@ -1500,6 +1497,11 @@ function EditServerDialog({
               <Label htmlFor="prop-motd">服务器描述 (MOTD)</Label>
               <Input id="prop-motd" value={props['motd'] ?? ''} onChange={(e) => setProp('motd', e.target.value)} />
             </div>
+            <ResourcePackTarget properties={props} target={packTarget} disabled={!configReady || submitting || locked}
+              onChange={(target, patch) => {
+                setPackTarget(target)
+                setProps(current => ({ ...current, ...patch }))
+              }} />
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-2">
                 <Label htmlFor="prop-max">最大玩家数</Label>

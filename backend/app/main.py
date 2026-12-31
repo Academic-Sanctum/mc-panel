@@ -26,7 +26,7 @@ from .runtime_client import RuntimeUnavailable
 from .routers import archives, auth, chat, configs, groups, jobs, litematica, modconfigs, mods, pb, players as players_router, plugins, servers, settings, system, tools, users
 from .routers import server_files as server_files_router
 from .routers import uploads as uploads_router
-from .routers import admin_api
+from .routers import admin_api, resource_packs
 
 # 在模块加载时就建表,确保无论以何种方式启动(uvicorn / TestClient / 直接 import)
 # 数据库都已就绪。
@@ -146,6 +146,8 @@ for r in (
     server_files_router.router,
     uploads_router.router,
     admin_api.router,
+    resource_packs.router,
+    resource_packs.public_router,
 ):
     app.include_router(r, prefix="/api")
 

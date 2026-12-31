@@ -14,6 +14,7 @@ import {
   MessagesSquare,
   Network,
   Package,
+  Paintbrush,
   PanelLeft,
   Puzzle,
   SlidersHorizontal,
@@ -45,6 +46,7 @@ const Servers = lazy(() => import('@/pages/Servers'))
 const Plugins = lazy(() => import('@/pages/Plugins'))
 const Mods = lazy(() => import('@/pages/Mods'))
 const Archives = lazy(() => import('@/pages/Archives'))
+const ResourcePacks = lazy(() => import('@/pages/ResourcePacks'))
 const Superflat = lazy(() => import('@/pages/Superflat'))
 const ChatPage = lazy(() => import('@/pages/Chat'))
 const ProxyNetPage = lazy(() => import('@/pages/ProxyNet'))
@@ -64,7 +66,7 @@ const SettingsPage = lazy(() => import('@/pages/Settings'))
  * 真要做深链接/多级路由时,把 `currentPage` 状态换成 router 即可,其余结构不动。
  */
 
-type Page = 'overview' | 'servers' | 'proxy' | 'plugins' | 'pconfig' | 'mods' | 'mconfig' | 'archives' | 'primebackup' | 'litematica' | 'players' | 'superflat' | 'chat' | 'users' | 'settings'
+type Page = 'overview' | 'servers' | 'proxy' | 'plugins' | 'pconfig' | 'mods' | 'mconfig' | 'resource-packs' | 'archives' | 'primebackup' | 'litematica' | 'players' | 'superflat' | 'chat' | 'users' | 'settings'
 
 interface NavItem {
   key: Page
@@ -81,6 +83,7 @@ const navItems: NavItem[] = [
   { key: 'pconfig', label: '插件配置', icon: SlidersHorizontal, minRole: 'helper' },
   { key: 'mods', label: '模组', icon: Package, minRole: 'helper' },
   { key: 'mconfig', label: '模组配置', icon: SlidersHorizontal, minRole: 'helper' },
+  { key: 'resource-packs', label: '资源包', icon: Paintbrush, minRole: 'helper' },
   { key: 'archives', label: '存档', icon: Archive, minRole: 'user' },
   { key: 'primebackup', label: 'Prime Backup', icon: DatabaseBackup, minRole: 'helper' },
   { key: 'litematica', label: 'Litematica', icon: Building2, minRole: 'helper' },
@@ -327,6 +330,7 @@ export default function Dashboard({ onLogout }: DashboardProps) {
                       {currentPage === 'plugins' ? <Plugins /> : null}
                       {currentPage === 'mods' ? <Mods /> : null}
                       {currentPage === 'archives' ? <Archives /> : null}
+                      {currentPage === 'resource-packs' ? <ResourcePacks /> : null}
                       {currentPage === 'superflat' ? <Superflat /> : null}
                       {currentPage === 'chat' ? <ChatPage /> : null}
                       {currentPage === 'users' ? <UsersPage /> : null}

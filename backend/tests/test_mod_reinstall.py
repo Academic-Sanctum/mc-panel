@@ -1,13 +1,14 @@
 """Regression coverage for matching and replacing installed mod JARs."""
 
 import asyncio
+import json
 import os
 import shutil
 import tempfile
 import unittest
 import zipfile
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 from fastapi import HTTPException
@@ -37,6 +38,97 @@ class ModReinstallTests(unittest.IsolatedAsyncioTestCase):
         return patch.object(mod_reinstall.net, "client", side_effect=lambda **kwargs: httpx.AsyncClient(
             transport=httpx.MockTransport(handler), **kwargs,
         ))
+
+    async def test_update_checks_are_read_only_and_keep_each_file(self):
+        copy = self.directory / "copy.jar"
+        shutil.copyfile(self.old, copy)
+        original = {"id": "v1", "project_id": "demo", "date_published": "2026-01-01T10:00:00Z"}
+        latest = {"id": "v2", "project_id": "demo", "date_published": "2026-01-02T10:00:00Z",
+                  "version_number": "2.0", "loaders": ["fabric"], "game_versions": ["1.21.8"],
+                  "files": [{"filename": "v2.jar", "url": "https://cdn.modrinth.com/v2.jar",
+                             "hashes": {"sha1": "1" * 40}, "size": 100}]}
+        def respond(request):
+            data = json.loads(request.content)
+            self.assertEqual(data["hashes"].count(self.sha1), 1)
+            if request.url.path.endswith("/update"):
+                self.assertEqual(data["game_versions"], ["1.21.8"])
+                self.assertEqual(data["loaders"], ["fabric"])
+                return httpx.Response(200, json={self.sha1: latest})
+            return httpx.Response(200, json={self.sha1: original})
+
+        before = mod_reinstall.snapshot(self.directory)
+        server = Mock(server_type="fabric", mc_version="1.21.8", protected=True)
+        with (self.transport(respond), patch.dict(os.environ, {"MCPANEL_CURSEFORGE_API_KEY": ""}),
+              patch.object(mods, "_get_server", return_value=server),
+              patch.object(mods.mcdr_manager, "instance_dir", return_value=self.root),
+              patch.object(mods.mcdr_manager, "get_status", return_value="running")):
+            rows = (await mods.check_mod_updates(1, db=Mock()))["rows"]
+            by_name = {row["file_name"]: row for row in rows}
+            self.assertEqual(by_name["local.jar"]["status"], "unchecked")
+            for name in (self.old.name, copy.name):
+                self.assertEqual(by_name[name]["status"], "available")
+                self.assertEqual(by_name[name]["version_id"], "v2")
+            with self.assertRaises(HTTPException):
+                mods._installed_version_target(server, self.old.name)
+            server.protected = False
+            with self.assertRaises(HTTPException):
+                mods._installed_version_target(server, self.old.name)
+        self.assertEqual(mod_reinstall.snapshot(self.directory), before)
+        row = mod_reinstall._read_rows(self.directory)[0]
+        for change, status in [
+            ({"id": "v1"}, "current"),
+            ({"date_published": "2026-01-01T17:00:00+08:00"}, "current"),
+            ({"date_published": ""}, "unknown"),
+            ({"project_id": "other"}, "unknown"), ({"loaders": ["forge"]}, "missing"),
+            ({"game_versions": ["1.20"]}, "missing"),
+        ]:
+            self.assertEqual(mod_reinstall._modrinth_update(
+                row, original, latest | change, "1.21.8", "fabric").status, status)
+
+    async def test_update_outage_never_claims_current_and_velocity_reads_plugins(self):
+        server = Mock(server_type="velocity", mc_version="", protected=False)
+        plugins = self.root / "server" / "plugins"
+        plugins.mkdir()
+        write_jar(plugins / "proxy.jar", "proxy")
+        def respond(request):
+            if request.url.path.endswith("/update"):
+                self.assertEqual(json.loads(request.content)["loaders"], ["velocity"])
+            return httpx.Response(503)
+        with (self.transport(respond), patch.object(mods, "_get_server", return_value=server),
+              patch.object(mods.mcdr_manager, "instance_dir", return_value=self.root)):
+            rows = (await mods.check_mod_updates(1, db=Mock()))["rows"]
+        self.assertEqual([(row["file_name"], row["status"]) for row in rows], [("proxy.jar", "lookup_failed")])
+
+    async def test_update_check_rejects_changed_directory(self):
+        server = Mock(server_type="forge", mc_version="1.21.8")
+        async def query(*args):
+            self.old.unlink()
+            return []
+        with (patch.object(mods, "_get_server", return_value=server),
+              patch.object(mods.mcdr_manager, "instance_dir", return_value=self.root),
+              patch.object(mod_reinstall, "check_updates", side_effect=query)):
+            with self.assertRaises(HTTPException) as err:
+                await mods.check_mod_updates(1, db=Mock())
+        self.assertEqual(err.exception.status_code, 409)
+
+    async def test_update_check_curseforge_requires_matching_loader_and_newer_date(self):
+        def respond(request):
+            if request.url.path.startswith("/v2/"):
+                return httpx.Response(200, json={})
+            if request.url.path.endswith("/fingerprints/432"):
+                return httpx.Response(200, json={"data": {"exactMatches": [{"file": {
+                    "id": 10, "fileDate": "2026-06-01", "fileFingerprint": self.fingerprint,
+                    "modId": 12, "hashes": [{"algo": 1, "value": self.sha1}],
+                }}]}})
+            new = {"id": 11, "modId": 12, "fileDate": "2026-08-01", "displayName": "2.0",
+                   "fileName": "demo.jar", "fileLength": 400, "downloadUrl": "https://edge.forgecdn.net/demo.jar",
+                   "gameVersions": ["1.21.8", "Forge"], "hashes": [{"algo": 1, "value": "b" * 40}]}
+            wrong_loader = new | {"id": 12, "gameVersions": ["1.21.8", "NeoForge"], "fileDate": "2026-08-02"}
+            return httpx.Response(200, json={"data": [wrong_loader, new]})
+
+        with self.transport(respond), patch.dict(os.environ, {"MCPANEL_CURSEFORGE_API_KEY": "test"}):
+            _, update = await mod_reinstall.check_updates(self.directory, "1.21.8", "forge")
+        self.assertEqual((update["status"], update["source"], update["version_id"]), ("available", "CurseForge", "11"))
 
     async def test_modrinth_target_and_unconfigured_curseforge(self):
         def respond(request):

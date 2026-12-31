@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArrowUp, FileArchive, Folder, FolderOpen, Loader2, Upload } from 'lucide-react'
-import { browseServerDirectories, getTransfer, importServerSource, uploadFile, waitTransfer, type LocalDirectories, type UploadState } from '@/api/uploads'
+import { confirmImport, discardImport, browseServerDirectories, getTransfer, importServerSource, uploadFile, waitTransfer, type LocalDirectories, type UploadState } from '@/api/uploads'
 import { UploadProgress } from '@/components/UploadProgress'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { EnumSelect } from '@/components/ui/enum-select'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
@@ -23,6 +24,8 @@ export function ServerImportDialog({ onClose, onImported }: { onClose: () => voi
   const [progress, setProgress] = useState<UploadState | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [startCommand, setStartCommand] = useState<'original' | 'panel'>('original')
+  const [handler, setHandler] = useState<'auto' | 'vanilla_handler' | 'forge_handler' | 'velocity_handler'>('auto')
   const controller = useRef<AbortController | null>(null)
   const browserController = useRef<AbortController | null>(null)
   const fileInput = useRef<HTMLInputElement | null>(null)
@@ -34,7 +37,9 @@ export function ServerImportDialog({ onClose, onImported }: { onClose: () => voi
     controller.current = abort
     if(id) {
       setBusy(true)
-      void getTransfer(id, abort.signal).then(state=>waitTransfer(state,setProgress,abort.signal)).then(()=>{
+      void getTransfer(id, abort.signal).then(state=>waitTransfer(state,setProgress,abort.signal)).then(state=>{
+        setProgress(state)
+        if(state.status==='review')return
         localStorage.removeItem(TASK_KEY)
         imported.current()
       }).catch(err=>{
@@ -70,26 +75,19 @@ export function ServerImportDialog({ onClose, onImported }: { onClose: () => voi
     controller.current=abort
     setBusy(true);setError('')
     try {
-      const saved=localStorage.getItem(TASK_KEY)
-      if(saved) {
-        const state=await getTransfer(saved,abort.signal)
-        if(state.status==='error') localStorage.removeItem(TASK_KEY)
-        else {
-          await waitTransfer(state,setProgress,abort.signal)
-          localStorage.removeItem(TASK_KEY)
-          imported.current()
-          return
-        }
-      }
-      if(mode==='package' && source==='upload') {
+      let result: UploadState
+      if(progress?.status==='review') {
+        result=await confirmImport(progress.id,{start_command:progress.preview?.start_command ? startCommand : 'panel',handler})
+      } else if(mode==='package' && source==='upload') {
         if(!file)return
-        await uploadFile(file,{kind:'package'},setProgress,abort.signal)
+        result=await uploadFile(file,{kind:'package',review:true},setProgress,abort.signal)
       } else {
-        const state=await importServerSource(mode==='local'?'local':'url',mode==='local'?path:url)
-        localStorage.setItem(TASK_KEY,state.id)
-        await waitTransfer(state,setProgress,abort.signal)
-        localStorage.removeItem(TASK_KEY)
+        result=await importServerSource(mode==='local'?'local':'url',mode==='local'?path:url)
       }
+      localStorage.setItem(TASK_KEY,result.id)
+      result=await waitTransfer(result,setProgress,abort.signal)
+      if(result.status==='review')return
+      localStorage.removeItem(TASK_KEY)
       imported.current()
     } catch(err) {if(!abort.signal.aborted)setError(err instanceof Error?err.message:'导入失败')}
     finally {if(!abort.signal.aborted)setBusy(false)}
@@ -99,6 +97,7 @@ export function ServerImportDialog({ onClose, onImported }: { onClose: () => voi
     <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-xl" onInteractOutside={e=>{if(busy)e.preventDefault()}}>
       <DialogHeader><DialogTitle>导入服务器</DialogTitle><DialogDescription>支持 MCDR 实例与原版服务端。</DialogDescription></DialogHeader>
       <div className="space-y-4 min-w-0">
+        {progress?.status!=='review' && <>
         <Tabs value={mode} onValueChange={value=>{setMode(value as typeof mode);setProgress(null);setError('');if(value==='local'&&!directory)void browse('')}}>
           <TabsList className="grid w-full grid-cols-2"><TabsTrigger value="package" disabled={busy}>服务器包</TabsTrigger><TabsTrigger value="local" disabled={busy}>本地文件夹</TabsTrigger></TabsList>
         </Tabs>
@@ -117,13 +116,43 @@ export function ServerImportDialog({ onClose, onImported }: { onClose: () => voi
             <div className="h-48 overflow-y-auto p-1">{browsing?<div className="flex h-full items-center justify-center"><Loader2 className="h-4 w-4 animate-spin"/></div>:directory?.directories.length?directory.directories.map(item=><button key={item.path} type="button" disabled={busy} className="flex h-7 w-full items-center gap-2 rounded px-2 text-left text-xs leading-4 hover:bg-muted disabled:opacity-50" onClick={()=>void browse(item.path)}><Folder className="h-3.5 w-3.5 shrink-0 text-muted-foreground"/><span className="truncate">{item.name}</span></button>):<p className="p-2 text-xs text-muted-foreground">没有子文件夹，可以导入当前目录。</p>}</div>
           </div>
         </div>}
-        {progress&&<UploadProgress state={progress}/>}
+        </>}
+        {progress?.status==='review' && progress.preview && <fieldset disabled={busy} className="min-w-0 space-y-4">
+          <legend className="break-all font-medium">确认导入 {progress.preview.name}（{progress.preview.server_type}）</legend>
+          <div className="space-y-2">
+            <Label htmlFor="import-command">启动命令</Label>
+            <EnumSelect id="import-command" disabled={busy || !progress.preview.start_command}
+              value={progress.preview.start_command ? startCommand : 'panel'}
+              onValueChange={value => setStartCommand(value as typeof startCommand)}>
+              {progress.preview.start_command && <option value="original">保留原命令</option>}
+              <option value="panel">由面板生成</option>
+            </EnumSelect>
+            {progress.preview.start_command && startCommand === 'original' && <>
+              <pre className="max-h-32 overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted p-3 text-xs">{typeof progress.preview.start_command==='string'?progress.preview.start_command:JSON.stringify(progress.preview.start_command)}</pre>
+              {progress.original_command_supported === false && <p role="alert" className="text-sm text-destructive">可以保留原命令导入。启动此实例前需在维护时更新并重启 MCDR 托管服务。</p>}
+            </>}
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="import-handler">MCDR Handler</Label>
+            <EnumSelect id="import-handler" disabled={busy} value={handler} onValueChange={value => setHandler(value as typeof handler)}>
+              <option value="auto">自动（{progress.preview.handler}）</option>
+              {['vanilla_handler','forge_handler','velocity_handler'].map(h=><option key={h} value={h}>{h}</option>)}
+            </EnumSelect>
+          </div>
+          <div className="space-y-1">
+            <p className="break-all text-sm">插件目录 <span className="font-mono">{progress.preview.plugin_directories.join('、') || '无'}</span></p>
+            {!progress.preview.plugin_directories.includes('plugins') && <p className="text-xs text-muted-foreground">面板管理的 plugins 目录不在加载列表中，新装插件需另行配置。</p>}
+          </div>
+          <p className="text-xs leading-5 text-muted-foreground">导入后不会自动开服。保留原命令时，Java 和内存由原命令决定。请确认来源可信且路径适用于本机。</p>
+        </fieldset>}
+        {progress && progress.status !== 'review' && <UploadProgress state={progress}/>}
         {progress?.status==='done'&&<p className="text-sm text-muted-foreground">导入完成，可在实例列表查看并启动服务器。</p>}
         {error&&<p role="alert" className="text-sm text-destructive">{error}</p>}
-        <div className="flex justify-end gap-2">
+        <div className="flex flex-wrap justify-end gap-2">
           {busy&&progress?.status==='uploading'?<Button variant="outline" onClick={()=>{controller.current?.abort();setBusy(false)}}>暂停</Button>:null}
+          {progress?.status==='review' && <Button variant="outline" disabled={busy} onClick={async()=>{setBusy(true);try{await discardImport(progress.id);localStorage.removeItem(TASK_KEY);setProgress(null);setHandler('auto');setStartCommand('original')}catch(err){setError(err instanceof Error?err.message:'取消失败')}finally{setBusy(false)}}}>取消导入</Button>}
           <Button variant="outline" disabled={busy} onClick={onClose}>关闭</Button>
-          {progress?.status!=='done'&&<Button disabled={busy||!valid} className="gap-2" onClick={()=>void start()}>{busy?<Loader2 className="h-4 w-4 animate-spin"/>:<Upload className="h-4 w-4"/>}{busy?'导入中…':'导入服务器'}</Button>}
+          {progress?.status!=='done'&&<Button disabled={busy||(!valid&&progress?.status!=='review')} className="gap-2" onClick={()=>void start()}>{busy?<Loader2 className="h-4 w-4 animate-spin"/>:<Upload className="h-4 w-4"/>}{busy?'处理中…':progress?.status==='review'?'确认导入':'识别服务器'}</Button>}
         </div>
       </div>
     </DialogContent>

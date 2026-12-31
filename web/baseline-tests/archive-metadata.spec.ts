@@ -44,9 +44,10 @@ async function archivePage(page: Page, failVersions = false, dataVersion?: numbe
 test('archive notes persist and versions support catalog, refresh, custom values and clearing', async ({ page }) => {
   const { row, patches, queries } = await archivePage(page)
   await expect(page.getByRole('columnheader', { name: '备注', exact: true })).toBeVisible()
-  await expect(page.getByRole('row').filter({ hasText: '其他人的存档' }).getByTitle('编辑', { exact: true })).toHaveCount(0)
+  await expect(page.getByRole('row').filter({ hasText: '其他人的存档' }).getByRole('button', { name: /更多操作/ })).toHaveCount(0)
   const dialog = page.getByRole('dialog', { name: '编辑存档' })
-  await row.getByTitle('编辑', { exact: true }).click()
+  await row.getByRole('button', { name: /更多操作/ }).click()
+  await page.getByRole('menuitem', { name: '编辑', exact: true }).click()
   const version = dialog.getByRole('combobox', { name: 'MC 版本' })
   await expect(version).toBeEnabled()
   await expect(version).toContainText('legacy-custom')
@@ -61,7 +62,8 @@ test('archive notes persist and versions support catalog, refresh, custom values
   await expect(row.getByText('出生点备份\n保留红石建筑', { exact: true })).toBeVisible()
   expect(patches[0]).toMatchObject({ mc_version: '1.21.1', notes: '出生点备份\n保留红石建筑' })
 
-  await row.getByTitle('编辑', { exact: true }).click()
+  await row.getByRole('button', { name: /更多操作/ }).click()
+  await page.getByRole('menuitem', { name: '编辑', exact: true }).click()
   await dialog.getByRole('button', { name: '正式版', exact: true }).click()
   await expect.poll(() => queries.some(query => query.includes('channel=snapshot'))).toBe(true)
   await expect(version).toBeEnabled()
@@ -74,7 +76,8 @@ test('archive notes persist and versions support catalog, refresh, custom values
   await dialog.getByRole('button', { name: '保存', exact: true }).click()
   await expect(row.getByText('special-26.3', { exact: true })).toBeVisible()
 
-  await row.getByTitle('编辑', { exact: true }).click()
+  await row.getByRole('button', { name: /更多操作/ }).click()
+  await page.getByRole('menuitem', { name: '编辑', exact: true }).click()
   await expect(version).toContainText('special-26.3')
   await expect(dialog.getByLabel('备注', { exact: true })).toHaveValue('出生点备份\n保留红石建筑')
   await dialog.getByRole('button', { name: '自定义版本', exact: true }).click()
@@ -87,7 +90,8 @@ test('archive notes persist and versions support catalog, refresh, custom values
 
 test('unavailable catalog still allows custom versions and note editing', async ({ page }) => {
   const { row, patches } = await archivePage(page, true)
-  await row.getByTitle('编辑', { exact: true }).click()
+  await row.getByRole('button', { name: /更多操作/ }).click()
+  await page.getByRole('menuitem', { name: '编辑', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: '编辑存档' })
   await expect(dialog.getByRole('alert')).toContainText('版本列表加载失败')
   await dialog.getByRole('button', { name: '自定义版本', exact: true }).click()
@@ -101,7 +105,8 @@ test('unavailable catalog still allows custom versions and note editing', async 
 test('an unmatched DataVersion is shown and kept when editing metadata', async ({ page }) => {
   const { row, patches } = await archivePage(page, false, 6000)
   await expect(row.getByText('未知版本（DataVersion: 6000）')).toBeVisible()
-  await row.getByTitle('编辑', { exact: true }).click()
+  await row.getByRole('button', { name: /更多操作/ }).click()
+  await page.getByRole('menuitem', { name: '编辑', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: '编辑存档' })
   await expect(dialog.getByLabel('从存档读取的版本')).toHaveValue('未知版本（DataVersion: 6000）')
   await dialog.getByLabel('备注', { exact: true }).fill('保留版本信息')

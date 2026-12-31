@@ -44,6 +44,19 @@ export function listMods(serverId: number): Promise<InstalledMod[]> {
   return apiRequest<InstalledMod[]>(`/mods/server/${serverId}`)
 }
 
+export interface ModUpdate {
+  file_name: string
+  status: 'current' | 'available' | 'missing' | 'unknown' | 'unchecked' | 'manual' | 'lookup_failed'
+  detail: string
+  source: string
+  version: string | null
+  version_id: string | null
+}
+
+export function checkModUpdates(serverId: number, signal: AbortSignal) {
+  return apiRequest<{ rows: ModUpdate[] }>(`/mods/server/${serverId}/updates`, { signal, cache: 'no-store' })
+}
+
 export interface InstalledModVersions {
   mc_version: string
   sha1: string

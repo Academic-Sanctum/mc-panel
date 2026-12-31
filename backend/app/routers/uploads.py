@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import asyncio
 from typing import Literal
 
@@ -35,6 +37,13 @@ class ImportOptions(BaseModel):
         return self
 
 
+class ImportPreferences(BaseModel):
+    """Preferences for automatic package imports; detection still runs first."""
+
+    start_command: Literal["original", "panel"] = "original"
+    handler: Literal["auto", "vanilla_handler", "forge_handler", "velocity_handler"] = "auto"
+
+
 class CreateUpload(BaseModel):
     kind: Literal["file", "package"]
     name: str = Field(min_length=1, max_length=240)
@@ -43,6 +52,8 @@ class CreateUpload(BaseModel):
     directory: str = Field(default="", max_length=2048)
     overwrite: bool = False
     options: ImportOptions | None = None
+    review: bool = False
+    preferences: ImportPreferences | None = None
 
     @model_validator(mode="after")
     def required_target(self):
@@ -60,6 +71,8 @@ class ImportSource(BaseModel):
     source: Literal['url', 'local']
     path: str = Field(default='',max_length=4096)
     url: str = Field(default='',max_length=8192)
+    review: bool = False
+    preferences: ImportPreferences | None = None
 
 
 @router.get('/local-directories')
@@ -78,8 +91,13 @@ async def import_source(body: ImportSource, user: User = Depends(require_admin))
     else:
         name=url_name(body.url.strip())
         path=''
-    state=uploads.create(dict(kind='package',name=name,size=0,options=None,source=body.source,source_path=path,source_url=body.url.strip()),user.id)
+    state=uploads.create(dict(kind='package',name=name,size=0,options=None,review=body.review,preferences=body.preferences.model_dump() if body.preferences else None,source=body.source,source_path=path,source_url=body.url.strip()),user.id)
     return uploads.complete(state['id'],user.id)
+
+
+@router.post('/{uid}/confirm', status_code=202)
+async def confirm_import(uid: str, body: ImportPreferences, user: User = Depends(require_admin)):
+    return uploads.confirm(uid, user.id, body.model_dump())
 
 
 @router.post('/export/{server_id}',status_code=202)
