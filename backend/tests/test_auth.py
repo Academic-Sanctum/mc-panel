@@ -160,7 +160,8 @@ class AuthTests(unittest.TestCase):
         # Simulate the previous schema and a bcrypt hash created before this change.
         self.create_user()
         with self.engine.begin() as conn:
-            conn.execute(text("ALTER TABLE users DROP COLUMN session_id"))
+            for column in ("session_id", "api_key_digest", "api_key_suffix", "api_key_created_at"):
+                conn.execute(text(f"ALTER TABLE users DROP COLUMN {column}"))
             conn.execute(text("UPDATE users SET hashed_password=:hash WHERE username='member'"), {
                 "hash": bcrypt.hashpw("密".encode(), bcrypt.gensalt()).decode(),
             })

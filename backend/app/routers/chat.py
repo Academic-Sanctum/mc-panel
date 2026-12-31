@@ -14,7 +14,7 @@ from .. import bridge, chat, cqcode
 from .. import onebot
 from ..config import CHAT_IMG_DIR
 from ..database import SessionLocal, get_db
-from ..deps import authenticate_token, require_auth, require_operate
+from ..deps import authenticate_token, require_auth, require_operate, websocket_token
 from ..mcdr import manager
 from ..models import Server, ServerGroup, User
 
@@ -154,6 +154,7 @@ async def members(
 
 @router.websocket("/ws/{group_id}")
 async def chat_ws(websocket: WebSocket, group_id: int, token: str = Query(default="")):
+    token = websocket_token(websocket, token)
     db = SessionLocal()
     try:
         if authenticate_token(token, db) is None:

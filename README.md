@@ -2,10 +2,10 @@
 
 一个独立的 Minecraft 服务器管理面板:把每个 [MCDReforged](https://github.com/MCDReforged/MCDReforged)(MCDR)实例当作「外部被管理对象」,提供仪表盘、服务器实例管理(含一键新建 vanilla 服务器)与系统设置。
 
-- 后端:FastAPI · SQLAlchemy · SQLite · JWT(单管理员密码)
+- 后端:FastAPI · SQLAlchemy · SQLite · JWT 登录与管理员 API 密钥
 - 前端:Vite 6 · React 19 · TypeScript · Tailwind · shadcn/ui(派生自 `frontend-template`)
 
-> 当前已实现 **仪表盘 / 服务器实例(新建 vanilla · 编辑 · 启停 · 删除)/ 实例控制台 / 插件管理(本地+官方库,依赖自动解析)/ 模组管理(本地+Modrinth,依赖自动解析)/ 存档管理 / 超平坦世界 / 系统设置(含下载代理)**。实例目录用 UUID 命名。用户/角色体系留作后续扩展。
+> 当前已实现 **仪表盘 / 服务器实例(新建 vanilla · 编辑 · 启停 · 删除)/ 实例控制台 / 插件管理(本地+官方库,依赖自动解析)/ 模组管理(本地+Modrinth,依赖自动解析)/ 存档管理 / 超平坦世界 / 用户管理 / 系统设置(含管理 API 与下载代理)**。实例目录用 UUID 命名。
 >
 > 存档:把实例的世界目录打包成 zip(`data/archives/`),支持创建/上传/下载/删除/恢复(恢复前自动备份原世界);创建/恢复需先停止实例。超平坦:写入 `server.properties`(`level-type=flat` + `generator-settings`),对新世界生效,可选「重置世界」。
 >
@@ -59,6 +59,22 @@ uv run python run.py
 
 > 仅调试前端、需要热更新时,才单独 `cd web && npm run dev`(:5278,已代理 `/api` 到 16824);日常运行用上面的统一入口即可。
 
+## 管理 API
+
+管理员和所有者可在「设置 → 管理 API」创建、重新生成或撤销自己的密钥。完整密钥仅在生成时显示一次。点击「查看文档」可按分组、方法和路径查询接口，也可点击「下载 Markdown」保存完整文档。两种格式都根据已注册路由生成。
+
+每个账号一把密钥，以签发人的身份进行操作，权限上限为 `admin`。退出网页后密钥仍有效。重新生成、撤销、修改或重置密码、降至管理员以下、删除账号都会使旧密钥失效。密钥管理、注销、改密及本人玩家绑定需要登录会话，转让所有权仅限所有者本人。
+
+将密钥保存到脚本环境变量 `MCPANEL_API_KEY`，使用 `X-API-Key` 或 `Authorization: Bearer` 请求头，两者选一。以下 Bash 命令可查询实例和下载文档。
+
+```bash
+BASE=https://panel.example.com
+curl -H "X-API-Key: $MCPANEL_API_KEY" "$BASE/api/servers"
+curl -H "Authorization: Bearer $MCPANEL_API_KEY" "$BASE/api/admin-api/docs.md" -o mc-panel-api.md
+```
+
+密钥可执行控制台命令、读写文件并删除实例。对外部署请使用 HTTPS/WSS，反向代理应透传鉴权头、禁用 API 缓存并避免记录凭据。控制台与聊天室的 WebSocket 客户端需在握手时传入请求头。请勿把密钥放入 URL。
+
 ## 新建 vanilla 服务器:做了什么
 
 「服务器实例 → 新建服务器」会:
@@ -91,7 +107,7 @@ Fabric 包同时包含独立启动器和原版 `server.jar` 时，导入会将�
 
 - 实时日志:独立托管服务持续收集 stdout/stderr 并保留最近 500 行，网站重连后恢复历史，经 WebSocket `GET /api/servers/{id}/console` 推送;连接时先回放历史,再流式追加。
 - 发送命令:仅管理员和所有者可用；输入框回车 → `{"command": "..."}` 经同一 WebSocket 写入实例 stdin(实例运行中才可用)。协管可查看日志，启停仍按实例保护规则校验。
-- 鉴权:WebSocket 无法自定义请求头,token 经 query 参数 `?token=` 传递并校验。连接要求协管及以上，每次发送命令重新检查当前账号权限，降级、注销或改密后旧连接不能继续越权操作。
+- 网页通过 `?token=` 传递登录 JWT，脚本通过握手请求头传递 API 密钥。连接要求协管及以上，每次发送命令重新检查权限，登录会话或密钥失效后对应连接会断开。
 - 为保证 stdio 管道行为,实例 `config.yml` 关闭了 MCDR 的 `advanced_console`。
 
 ## 前置依赖

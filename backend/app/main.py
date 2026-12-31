@@ -15,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import select
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from .api_docs import build_reference
 from .config import API_PORT, WEB_DIST, ensure_dirs
 from .database import SessionLocal, init_db
 from .deps import get_settings_row
@@ -25,6 +26,7 @@ from .runtime_client import RuntimeUnavailable
 from .routers import archives, auth, chat, configs, groups, jobs, litematica, modconfigs, mods, pb, players as players_router, plugins, servers, settings, system, tools, users
 from .routers import server_files as server_files_router
 from .routers import uploads as uploads_router
+from .routers import admin_api
 
 # 在模块加载时就建表,确保无论以何种方式启动(uvicorn / TestClient / 直接 import)
 # 数据库都已就绪。
@@ -94,6 +96,15 @@ app.add_middleware(
 )
 
 
+@app.middleware("http")
+async def prevent_key_response_caching(request: Request, call_next):
+    response = await call_next(request)
+    # 共享缓存未必识别自定义鉴权头，包括文件流在内都不能复用密钥请求的响应。
+    if "x-api-key" in request.headers or "authorization" in request.headers:
+        response.headers["Cache-Control"] = "private, no-store"
+    return response
+
+
 @app.exception_handler(StarletteHTTPException)
 async def http_exception_handler(_: Request, exc: StarletteHTTPException):
     return JSONResponse(status_code=exc.status_code, content={"error": exc.detail})
@@ -134,6 +145,7 @@ for r in (
     players_router.router,
     server_files_router.router,
     uploads_router.router,
+    admin_api.router,
 ):
     app.include_router(r, prefix="/api")
 
@@ -160,6 +172,10 @@ if WEB_DIST.exists():
         if index.is_file():
             return FileResponse(index)
         return JSONResponse(status_code=404, content={"error": "前端尚未构建"})
+
+
+# 路由全部装配后只生成一次，避免并发首访时重复展开 FastAPI 的延迟路由。
+app.state.api_reference = build_reference(app)
 
 
 def main() -> None:

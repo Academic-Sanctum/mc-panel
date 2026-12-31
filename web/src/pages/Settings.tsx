@@ -4,6 +4,7 @@ import { Plus, Save, Send, Trash2 } from 'lucide-react'
 import { ApiError } from '@/api/client'
 import { type SettingsPatch, getSettings, testOneBotPrivate, updateSettings } from '@/api/settings'
 import { InlineLoader } from '@/components/PageLoader'
+import { AdminApiSettings } from '@/components/AdminApiSettings'
 import { RuntimeControls } from '@/components/RuntimeControls'
 import { PageSurface } from '@/components/layout/PageScaffold'
 import { TabbedSettingsPage } from '@/components/layout/TabbedSettingsPage'
@@ -20,11 +21,12 @@ import { useResource } from '@/lib/use-resource'
  * 系统设置 —— MCDR 运行参数 + 访问(注册开关)。仅 admin+ 可见。
  */
 
-type Tab = 'mcdr' | 'access' | 'qq'
+type Tab = 'mcdr' | 'access' | 'api' | 'qq'
 
 const TABS: Array<{ key: Tab; label: string }> = [
   { key: 'mcdr', label: 'MCDR 运行' },
   { key: 'access', label: '访问' },
+  { key: 'api', label: '管理 API' },
   { key: 'qq', label: 'QQ 互通' },
 ]
 
@@ -168,7 +170,7 @@ export default function Settings() {
       onTabChange={setActiveTab}
       indicatorId="settings-tabs"
       message={message}
-      headerActions={
+      headerActions={activeTab !== 'api' &&
         <Button type="button" className="gap-2" onClick={save} disabled={saving}>
           <Save className="h-4 w-4" />
           保存
@@ -284,6 +286,8 @@ export default function Settings() {
             <Switch checked={allowRegister} onCheckedChange={setAllowRegister} />
           </label>
         </PageSurface>
+      ) : activeTab === 'api' ? (
+        <AdminApiSettings />
       ) : (
         <PageSurface title="QQ 互通(OneBot 11)">
           <div className="grid gap-5 sm:max-w-2xl">

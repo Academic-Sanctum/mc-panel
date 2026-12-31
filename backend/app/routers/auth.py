@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from .. import verification
 from ..database import get_db
-from ..deps import get_current_user, get_settings_row
+from ..deps import get_current_user, get_settings_row, require_session
 from ..models import User
 from ..schemas import (
     AuthStatusResponse,
@@ -86,7 +86,7 @@ def register(payload: Credentials, db: Session = Depends(get_db)) -> TokenRespon
 
 
 @router.post("/logout")
-def logout(user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> dict:
+def logout(user: User = Depends(require_session), db: Session = Depends(get_db)) -> dict:
     """Revoke all of this account's sessions, including the calling token."""
     user.session_id = new_session_id()
     db.commit()
@@ -106,7 +106,7 @@ def me(user: User = Depends(get_current_user)) -> User:
 @router.post("/verify/request", response_model=VerifyInfo)
 def verify_request(
     payload: VerifyRequest,
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_session),
     db: Session = Depends(get_db),
 ) -> VerifyInfo:
     """生成验证码并暂存待绑定的玩家名;用户随后在游戏内输入绑定指令。"""
@@ -118,7 +118,7 @@ def verify_request(
 
 
 @router.post("/verify/cancel")
-def verify_cancel(user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> dict:
+def verify_cancel(user: User = Depends(require_session), db: Session = Depends(get_db)) -> dict:
     user.verify_code = ""
     user.verify_target = ""
     db.commit()
@@ -128,12 +128,13 @@ def verify_cancel(user: User = Depends(get_current_user), db: Session = Depends(
 @router.post("/change-password")
 def change_password(
     payload: ChangePasswordRequest,
-    user: User = Depends(get_current_user),
+    user: User = Depends(require_session),
     db: Session = Depends(get_db),
 ) -> dict:
     if not verify_password(payload.old_password, user.hashed_password):
         raise HTTPException(status_code=400, detail="原密码错误")
     user.hashed_password = hash_password(payload.new_password)
+    user.revoke_api_key(db)
     user.session_id = new_session_id()
     db.commit()
     return {"ok": True}

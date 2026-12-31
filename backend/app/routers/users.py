@@ -82,8 +82,11 @@ def update_user(
     if payload.role is not None and payload.role != target.role:
         _check_assignable(actor, payload.role)
         target.role = payload.role
+        if target.role not in ("admin", "owner"):
+            target.revoke_api_key(db)
     if payload.new_password:
         target.hashed_password = hash_password(payload.new_password)
+        target.revoke_api_key(db)
         target.session_id = new_session_id()
     # 直接修改验证态与绑定玩家
     if payload.verified is not None:

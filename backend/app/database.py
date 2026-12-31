@@ -75,6 +75,9 @@ _COLUMN_MIGRATIONS = {
         "data_version": "INTEGER",
     },
     "users": {
+        "api_key_digest": "VARCHAR(64)",
+        "api_key_suffix": "VARCHAR(6)",
+        "api_key_created_at": "DATETIME",
         "session_id": "VARCHAR(64) NOT NULL DEFAULT ''",
         "verified": "BOOLEAN DEFAULT 0",
         "player_id": "VARCHAR(64) DEFAULT ''",
@@ -95,6 +98,10 @@ def _migrate_columns() -> None:
             for name, ddl in columns.items():
                 if name not in existing:
                     conn.execute(text(f'ALTER TABLE "{table}" ADD COLUMN {name} {ddl}'))
+        conn.execute(text(
+            "CREATE UNIQUE INDEX IF NOT EXISTS ix_users_api_key_digest "
+            "ON users(api_key_digest) WHERE api_key_digest IS NOT NULL"
+        ))
         # Backfill each legacy account independently; never rotate valid sessions on restart.
         conn.execute(text(
             "UPDATE users SET session_id = lower(hex(randomblob(32))) "

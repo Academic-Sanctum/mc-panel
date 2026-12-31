@@ -28,6 +28,7 @@ from ..deps import (
     require_auth,
     require_operate,
     role_at_least,
+    websocket_token,
 )
 from ..java import choose_java, detect_installs, get_java_paths, required_java_major
 from ..mcdr import manager
@@ -836,8 +837,9 @@ async def console_ws(websocket: WebSocket, server_id: int, token: str = Query(de
     """实例控制台:连接后回放最近日志,随后实时推送新行;客户端发来的
     ``{"command": "..."}`` 写入实例 stdin。
 
-    浏览器 WebSocket 无法自定义请求头,故 token 经 query 参数传入。
+    网页登录 JWT 可经 query 传入。API 密钥仅接受握手请求头。
     """
+    token = websocket_token(websocket, token)
     db = SessionLocal()
     try:
         user = authenticate_token(token, db)

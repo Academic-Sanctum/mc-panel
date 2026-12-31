@@ -6,8 +6,8 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from sqlalchemy import DateTime, Float, Integer, String, Text
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy import DateTime, Float, Integer, String, Text, update
+from sqlalchemy.orm import Mapped, Session, mapped_column
 
 from .database import Base
 from .security import new_session_id
@@ -37,6 +37,9 @@ class User(Base):
     username: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
     hashed_password: Mapped[str] = mapped_column(String(255), nullable=False)
     session_id: Mapped[str] = mapped_column(String(64), nullable=False, default=new_session_id)
+    api_key_digest: Mapped[str | None] = mapped_column(String(64))
+    api_key_suffix: Mapped[str | None] = mapped_column(String(6))
+    api_key_created_at: Mapped[datetime | None] = mapped_column(DateTime)
     role: Mapped[str] = mapped_column(String(16), default="user")
     # 验证态与绑定的正版玩家名;未验证的 user 只读
     verified: Mapped[bool] = mapped_column(default=False)
@@ -45,6 +48,11 @@ class User(Base):
     verify_code: Mapped[str] = mapped_column(String(16), default="")
     verify_target: Mapped[str] = mapped_column(String(64), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+
+    def revoke_api_key(self, db: Session) -> None:
+        # 即使读取时尚无密钥，也清除并发签发的凭据。
+        db.execute(update(User).where(User.id == self.id, User.session_id == self.session_id)
+                   .values(api_key_digest=None, api_key_suffix=None, api_key_created_at=None))
 
 
 class ServerGroup(Base):

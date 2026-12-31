@@ -2,12 +2,23 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import hashlib
 import secrets
 
 import bcrypt
 import jwt
 
 from .config import JWT_ALGORITHM, get_secret_key
+
+API_KEY_PREFIX = "mcp_"
+
+
+def new_api_key() -> str:
+    return API_KEY_PREFIX + secrets.token_urlsafe(32)
+
+
+def api_key_digest(key: str) -> str:
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()
 
 
 def new_session_id() -> str:

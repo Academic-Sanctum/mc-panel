@@ -4,7 +4,8 @@ from __future__ import annotations
 from collections.abc import Callable
 import secrets
 
-from fastapi import Depends, Header, HTTPException
+from fastapi import Depends, HTTPException, Request, WebSocket
+from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -12,7 +13,7 @@ from . import net
 from .config import DEFAULT_PYTHON_EXECUTABLE
 from .database import get_db
 from .models import SystemSettings, User
-from .security import decode_token
+from .security import API_KEY_PREFIX, api_key_digest, decode_token
 
 # 角色等级:数值越大权限越高
 ROLE_ORDER = {"user": 1, "helper": 2, "admin": 3, "owner": 4}
@@ -38,10 +39,18 @@ def get_settings_row(db: Session) -> SystemSettings:
 
 
 def authenticate_token(token: str, db: Session) -> User | None:
-    """Shared HTTP/WebSocket authentication; decode alone does not check revocation.
+    """HTTP 和 WS 共用。长连接每次复查都要用新会话。"""
+    if token.startswith(API_KEY_PREFIX):
+        issuer = db.scalar(select(User).where(
+            User.api_key_digest == api_key_digest(token), User.role.in_(("admin", "owner")),
+        ).execution_options(populate_existing=True))
+        if issuer is None:
+            return None
+        # 保留操作人和资源归属。独立的非持久化身份避免修改 owner 本人或泄露验证信息。
+        return User(id=issuer.id, username=issuer.username, role="admin", verified=issuer.verified,
+                    player_id=issuer.player_id, created_at=issuer.created_at,
+                    verify_code="", verify_target="")
 
-    Re-call with a fresh/committed DB session for long-lived WebSocket messages.
-    """
     payload = decode_token(token)
     if not payload:
         return None
@@ -59,16 +68,42 @@ def authenticate_token(token: str, db: Session) -> User | None:
     return user
 
 
+def websocket_token(websocket: WebSocket, query_token: str) -> str:
+    """浏览器仍可通过查询参数传 JWT。长期密钥只能通过握手请求头传递。"""
+    headers = websocket.headers
+    if "x-api-key" in headers:
+        key = headers["x-api-key"]
+        return key if "authorization" not in headers and key.startswith(API_KEY_PREFIX) else ""
+    if "authorization" in headers:
+        scheme, _, value = headers["authorization"].partition(" ")
+        return value.strip() if scheme.lower() == "bearer" else ""
+    return "" if query_token.startswith(API_KEY_PREFIX) else query_token
+
+
 def get_current_user(
-    authorization: str | None = Header(default=None),
+    request: Request,
+    bearer: HTTPAuthorizationCredentials | None = Depends(HTTPBearer(auto_error=False)),
+    key: str | None = Depends(APIKeyHeader(name="X-API-Key", auto_error=False)),
     db: Session = Depends(get_db),
 ) -> User:
-    """校验 Bearer token 并返回当前用户(以数据库中的角色为准)。"""
-    if not authorization or not authorization.lower().startswith("bearer "):
+    if "x-api-key" in request.headers:
+        if "authorization" in request.headers or not key or not key.startswith(API_KEY_PREFIX):
+            raise HTTPException(status_code=401, detail="请单独提供有效的 API 密钥")
+        token = key
+    elif bearer:
+        token = bearer.credentials.strip()
+    else:
         raise HTTPException(status_code=401, detail="未登录")
-    user = authenticate_token(authorization.split(" ", 1)[1].strip(), db)
+    user = authenticate_token(token, db)
     if user is None:
         raise HTTPException(status_code=401, detail="令牌无效或已过期")
+    return user
+
+
+def require_session(user: User = Depends(get_current_user)) -> User:
+    """账号安全操作必须使用真实登录会话，不能用密钥再签发密钥。"""
+    if not user.session_id:
+        raise HTTPException(status_code=403, detail="请使用账号登录后操作")
     return user
 
 
